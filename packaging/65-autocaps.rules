@@ -1,0 +1,10 @@
+# AutoCaps udev rules — minimal seat-user permissions via systemd-logind uaccess.
+# Named 65-* so it runs BEFORE 70-uaccess.rules and 73-seat-late.rules,
+# allowing systemd-logind's uaccess builtin to apply per-seat ACLs cleanly
+# without world-writable 0666 permissions.
+
+# Virtual keyboard creation device
+KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"
+
+# Physical / virtual keyboards only (do not expose mice, cameras, or storage)
+SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_KEYBOARD}=="1", TAG+="uaccess"

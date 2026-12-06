@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=AutoCaps
+Name[ru]=AutoCaps
+GenericName=Auto-Capitalization Settings
+GenericName[ru]=Настройки автокапитализации
+Comment=Configure smartphone-style auto-capitalization for Wayland and Hyprland
+Comment[ru]=Настройка автоматической капитализации текста для Wayland и Hyprland
+Exec=autocaps-gui
+Icon=autocaps
+Terminal=false
+Categories=Utility;
+Keywords=keyboard;caps;autocapitalization;wayland;hyprland;
+StartupNotify=true
+X-GNOME-UsesNotifications=false

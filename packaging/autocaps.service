@@ -1,0 +1,17 @@
+[Unit]
+Description=AutoCaps — Wayland/Hyprland Auto-Capitalization Daemon
+Documentation=https://github.com/mivuuu/autocaps
+PartOf=graphical-session.target
+After=graphical-session.target hyprland-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/autocapsd
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=graphical-session.target

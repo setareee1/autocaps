@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=org.autocaps.Daemon
+Exec=/usr/bin/autocapsd
+SystemdService=autocaps.service

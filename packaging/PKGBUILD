@@ -1,0 +1,84 @@
+# Maintainer: AutoCaps Contributors
+pkgname=autocaps
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Smartphone-style auto-capitalization daemon and Qt6 settings GUI for Wayland/Hyprland"
+arch=('x86_64' 'aarch64')
+url="https://github.com/mivuuu/autocaps"
+license=('MIT')
+depends=(
+    'dbus'
+    'libxkbcommon'
+    'qt6-base'
+    'qt6-svg'
+    'qt6-wayland'
+    'systemd-libs'
+)
+makedepends=(
+    'cargo'
+    'cmake'
+    'ninja'
+    'pkgconf'
+)
+optdepends=(
+    'hyprland: active window and keyboard layout IPC integration'
+    'waybar: StatusNotifierItem tray integration'
+)
+install=autocaps.install
+source=()
+sha256sums=()
+
+build() {
+    local srcdir_root="${startdir}/.."
+    cd "${srcdir_root}"
+
+    cargo build --release --locked --workspace
+
+    cmake -S "${srcdir_root}/gui" -B "${srcdir}/gui-build" -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/usr
+    cmake --build "${srcdir}/gui-build"
+}
+
+check() {
+    local srcdir_root="${startdir}/.."
+    cd "${srcdir_root}"
+    cargo test --release --locked --workspace
+}
+
+package() {
+    local srcdir_root="${startdir}/.."
+
+    # Binaries
+    install -Dm755 "${srcdir_root}/target/release/autocapsd" "${pkgdir}/usr/bin/autocapsd"
+    install -Dm755 "${srcdir_root}/target/release/autocaps" "${pkgdir}/usr/bin/autocaps"
+    DESTDIR="${pkgdir}" cmake --install "${srcdir}/gui-build"
+
+    # Desktop entry & SVG icons
+    install -Dm644 "${srcdir_root}/assets/autocaps.desktop" \
+        "${pkgdir}/usr/share/applications/autocaps.desktop"
+    for icon in autocaps autocaps-active autocaps-paused autocaps-inactive; do
+        install -Dm644 "${srcdir_root}/assets/icons/${icon}.svg" \
+            "${pkgdir}/usr/share/icons/hicolor/scalable/apps/${icon}.svg"
+    done
+
+    # udev rules, kernel module load, systemd user service, D-Bus activation
+    install -Dm644 "${srcdir_root}/packaging/65-autocaps.rules" \
+        "${pkgdir}/usr/lib/udev/rules.d/65-autocaps.rules"
+    install -Dm644 "${srcdir_root}/packaging/autocaps-modules.conf" \
+        "${pkgdir}/usr/lib/modules-load.d/autocaps.conf"
+    install -Dm644 "${srcdir_root}/packaging/autocaps.service" \
+        "${pkgdir}/usr/lib/systemd/user/autocaps.service"
+    install -Dm644 "${srcdir_root}/packaging/org.autocaps.Daemon.service" \
+        "${pkgdir}/usr/share/dbus-1/services/org.autocaps.Daemon.service"
+
+    # Docs & example configs
+    install -Dm644 "${srcdir_root}/README.md" "${pkgdir}/usr/share/doc/autocaps/README.md"
+    install -Dm644 "${srcdir_root}/packaging/hyprland-autocaps.conf" \
+        "${pkgdir}/usr/share/doc/autocaps/hyprland-autocaps.conf"
+    install -Dm644 "${srcdir_root}/packaging/waybar-autocaps.jsonc" \
+        "${pkgdir}/usr/share/doc/autocaps/waybar-autocaps.jsonc"
+    if [ -f "${srcdir_root}/LICENSE" ]; then
+        install -Dm644 "${srcdir_root}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+    fi
+}

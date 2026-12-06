@@ -1,0 +1,17 @@
+[package]
+name = "autocaps-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "autocaps"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+autocaps-core = { path = "../autocaps-core" }
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+zbus.workspace = true

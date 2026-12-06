@@ -1,0 +1,24 @@
+// Example Waybar configuration for AutoCaps
+// AutoCaps natively exposes a StatusNotifierItem (SNI) tray icon with full menu.
+{
+    "modules-right": [
+        "tray",
+        // Optional text/status indicator alongside or instead of tray:
+        // "custom/autocaps",
+        "clock"
+    ],
+
+    "tray": {
+        "icon-size": 18,
+        "spacing": 8
+    },
+
+    // Optional custom Waybar module using CLI JSON output:
+    "custom/autocaps": {
+        "exec": "autocaps status --json | jq -r 'if .running | not then \"off\" elif .emergency_paused then \"panic\" elif .active_window_excluded then \"pause\" elif .enabled then \"ON\" else \"OFF\" end'",
+        "interval": 2,
+        "on-click": "autocaps toggle",
+        "on-click-right": "autocaps settings",
+        "tooltip": false
+    }
+}

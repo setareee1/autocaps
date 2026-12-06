@@ -1,0 +1,11 @@
+/target/
+/build/
+/gui/build/
+*.pkg.tar.zst
+*.pkg.tar.xz
+*.log
+*.tmp
+*~
+.DS_Store
+packaging/src/
+packaging/pkg/
