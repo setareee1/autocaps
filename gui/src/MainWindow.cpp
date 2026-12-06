@@ -4,19 +4,66 @@
 
 #include <QApplication>
 #include <QClipboard>
+#include <QCoreApplication>
+#include <QDateTime>
+#include <QDesktopServices>
 #include <QFormLayout>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QIcon>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
 #include <QSignalBlocker>
 #include <QTimer>
+#include <QUrl>
 #include <QVBoxLayout>
+#include <QVersionNumber>
 
 namespace autocaps {
+
+namespace {
+
+constexpr const char* kOfficialReleasesPage = "https://github.com/setareee1/autocaps/releases";
+constexpr const char* kGithubReleasesApi = "https://api.github.com/repos/setareee1/autocaps/releases?per_page=10";
+
+QString sanitizeReleaseUrl(const QString& raw) {
+    const QString trimmed = raw.trimmed();
+    if (trimmed == kOfficialReleasesPage
+        || trimmed.startsWith("https://github.com/setareee1/autocaps/releases/")) {
+        return trimmed;
+    }
+    return QString::fromLatin1(kOfficialReleasesPage);
+}
+
+QString normalizeSemverCore(const QString& raw, bool* isPrerelease = nullptr) {
+    QString s = raw.trimmed();
+    if (s.startsWith('v', Qt::CaseInsensitive)) {
+        s = s.mid(1);
+    }
+    const int plusIdx = s.indexOf('+');
+    if (plusIdx >= 0) {
+        s = s.left(plusIdx);
+    }
+    const int dashIdx = s.indexOf('-');
+    if (dashIdx >= 0) {
+        if (isPrerelease) *isPrerelease = true;
+        s = s.left(dashIdx);
+    } else if (isPrerelease) {
+        *isPrerelease = false;
+    }
+    return s.trimmed();
+}
+
+}  // namespace
 
 MainWindow::MainWindow(QWidget* parent)
     : QMainWindow(parent), m_config(ConfigManager::loadOrCreateDefault()) {
     m_dbus = new DbusClient(this);
+    m_nam = new QNetworkAccessManager(this);
     connect(m_dbus, &DbusClient::statusUpdated, this, &MainWindow::onStatusUpdated);
 
     setupUi();
@@ -27,8 +74,8 @@ MainWindow::MainWindow(QWidget* parent)
     m_status = m_dbus->fetchStatus();
     updateStatusUi();
 
-    setMinimumSize(540, 560);
-    resize(560, 600);
+    setMinimumSize(600, 560);
+    resize(640, 620);
 }
 
 void MainWindow::setupUi() {
@@ -156,7 +203,37 @@ void MainWindow::setupUi() {
     genLayout->addWidget(m_grpSystem);
     genLayout->addStretch();
 
-    // --- Tab 2: Exclusions ---
+    // --- Tab 2: Smart Input ---
+    auto* tabSmart = new QWidget(this);
+    auto* smartRoot = new QVBoxLayout(tabSmart);
+    smartRoot->setSpacing(10);
+
+    m_grpSmartInput = new QGroupBox(this);
+    auto* smartBox = new QVBoxLayout(m_grpSmartInput);
+    smartBox->setSpacing(10);
+    m_chkFixCapsLock = new QCheckBox(this);
+    m_chkTypoQuotes = new QCheckBox(this);
+    m_chkEmDash = new QCheckBox(this);
+    m_chkTypoEllipsis = new QCheckBox(this);
+    m_lblSmartInputNote = new QLabel(this);
+    m_lblSmartInputNote->setObjectName("muted");
+    m_lblSmartInputNote->setWordWrap(true);
+
+    smartBox->addWidget(m_chkFixCapsLock);
+    smartBox->addWidget(m_chkTypoQuotes);
+    smartBox->addWidget(m_chkEmDash);
+    smartBox->addWidget(m_chkTypoEllipsis);
+    smartBox->addSpacing(6);
+    smartBox->addWidget(m_lblSmartInputNote);
+
+    for (auto* chk : {m_chkFixCapsLock, m_chkTypoQuotes, m_chkEmDash, m_chkTypoEllipsis}) {
+        connect(chk, &QCheckBox::toggled, this, &MainWindow::saveAndNotifyDaemon);
+    }
+
+    smartRoot->addWidget(m_grpSmartInput);
+    smartRoot->addStretch();
+
+    // --- Tab 3: Exclusions ---
     auto* tabExcl = new QWidget(this);
     auto* exclLayout = new QVBoxLayout(tabExcl);
     exclLayout->setSpacing(8);
@@ -318,9 +395,68 @@ void MainWindow::setupUi() {
     hkLayout->addWidget(m_grpSecurity);
     hkLayout->addStretch();
 
+    // --- Tab 5: Updates ---
+    auto* tabUpdates = new QWidget(this);
+    auto* updRoot = new QVBoxLayout(tabUpdates);
+    updRoot->setSpacing(10);
+
+    m_grpUpdates = new QGroupBox(this);
+    auto* updBox = new QVBoxLayout(m_grpUpdates);
+    updBox->setSpacing(10);
+
+    m_chkAutoUpdates = new QCheckBox(this);
+    connect(m_chkAutoUpdates, &QCheckBox::toggled, this, &MainWindow::saveAndNotifyDaemon);
+    updBox->addWidget(m_chkAutoUpdates);
+
+    auto* updForm = new QFormLayout();
+    m_lblCurrentVerTitle = new QLabel(this);
+    m_lblCurrentVerValue = new QLabel(this);
+    m_lblCurrentVerValue->setStyleSheet("font-weight: 600;");
+    m_lblLastCheckTitle = new QLabel(this);
+    m_lblLastCheckValue = new QLabel(this);
+    m_lblUpdStatusTitle = new QLabel(this);
+    m_lblUpdStatusValue = new QLabel(this);
+    m_lblUpdStatusValue->setWordWrap(true);
+    updForm->addRow(m_lblCurrentVerTitle, m_lblCurrentVerValue);
+    updForm->addRow(m_lblLastCheckTitle, m_lblLastCheckValue);
+    updForm->addRow(m_lblUpdStatusTitle, m_lblUpdStatusValue);
+    updBox->addLayout(updForm);
+
+    auto* updBtns = new QHBoxLayout();
+    m_btnCheckUpdates = new QPushButton(this);
+    m_btnCheckUpdates->setObjectName("primary");
+    m_btnDownloadUpdate = new QPushButton(this);
+    m_btnDownloadUpdate->setObjectName("primary");
+    m_btnDownloadUpdate->setVisible(false);
+    m_btnSkipUpdate = new QPushButton(this);
+    m_btnSkipUpdate->setVisible(false);
+    m_btnClearSkip = new QPushButton(this);
+    m_btnClearSkip->setVisible(false);
+    updBtns->addWidget(m_btnCheckUpdates);
+    updBtns->addWidget(m_btnDownloadUpdate);
+    updBtns->addWidget(m_btnSkipUpdate);
+    updBtns->addWidget(m_btnClearSkip);
+    updBtns->addStretch();
+    updBox->addLayout(updBtns);
+
+    connect(m_btnCheckUpdates, &QPushButton::clicked, this, &MainWindow::onCheckUpdatesClicked);
+    connect(m_btnDownloadUpdate, &QPushButton::clicked, this, &MainWindow::onDownloadUpdateClicked);
+    connect(m_btnSkipUpdate, &QPushButton::clicked, this, &MainWindow::onSkipUpdateClicked);
+    connect(m_btnClearSkip, &QPushButton::clicked, this, &MainWindow::onClearSkippedClicked);
+
+    m_lblUpdatesPrivacy = new QLabel(this);
+    m_lblUpdatesPrivacy->setObjectName("muted");
+    m_lblUpdatesPrivacy->setWordWrap(true);
+    updBox->addWidget(m_lblUpdatesPrivacy);
+
+    updRoot->addWidget(m_grpUpdates);
+    updRoot->addStretch();
+
     m_tabs->addTab(tabGeneral, "");
+    m_tabs->addTab(tabSmart, "");
     m_tabs->addTab(tabExcl, "");
     m_tabs->addTab(tabHotkey, "");
+    m_tabs->addTab(tabUpdates, "");
     root->addWidget(m_tabs, 1);
 
     m_lblConfigPath = new QLabel(this);
@@ -341,6 +477,11 @@ void MainWindow::loadIntoUi() {
     QSignalBlocker b7(m_chkAutostart);
     QSignalBlocker b8(m_cmbLanguage);
     QSignalBlocker b9(m_cmbTheme);
+    QSignalBlocker b10(m_chkFixCapsLock);
+    QSignalBlocker b11(m_chkTypoQuotes);
+    QSignalBlocker b12(m_chkEmDash);
+    QSignalBlocker b13(m_chkTypoEllipsis);
+    QSignalBlocker b14(m_chkAutoUpdates);
 
     m_chkEnabled->setChecked(m_config.enabled);
     m_chkAfterSentence->setChecked(m_config.capitalize_after_sentence);
@@ -348,6 +489,11 @@ void MainWindow::loadIntoUi() {
     m_chkOnFocus->setChecked(m_config.capitalize_on_focus);
     m_chkAfterEllipsis->setChecked(m_config.capitalize_after_ellipsis);
     m_chkIgnoreUrls->setChecked(m_config.ignore_urls_and_emails);
+    m_chkFixCapsLock->setChecked(m_config.fix_accidental_caps_lock);
+    m_chkTypoQuotes->setChecked(m_config.typographic_quotes);
+    m_chkEmDash->setChecked(m_config.em_dash);
+    m_chkTypoEllipsis->setChecked(m_config.typographic_ellipsis);
+    m_chkAutoUpdates->setChecked(m_config.update_auto_check);
     m_chkAutostart->setChecked(ConfigManager::isAutostartEnabled());
 
     int langIdx = m_cmbLanguage->findData(m_config.language);
@@ -379,8 +525,28 @@ void MainWindow::retranslateUi() {
     m_subtitleLabel->setText(trText(l, "subtitle"));
 
     m_tabs->setTabText(0, trText(l, "tab_general"));
-    m_tabs->setTabText(1, trText(l, "tab_exclusions"));
-    m_tabs->setTabText(2, trText(l, "tab_hotkey"));
+    m_tabs->setTabText(1, trText(l, "tab_smart_input"));
+    m_tabs->setTabText(2, trText(l, "tab_exclusions"));
+    m_tabs->setTabText(3, trText(l, "tab_hotkey"));
+    m_tabs->setTabText(4, trText(l, "tab_updates"));
+
+    m_grpSmartInput->setTitle(trText(l, "grp_smart_input"));
+    m_chkFixCapsLock->setText(trText(l, "opt_fix_accidental_caps"));
+    m_chkTypoQuotes->setText(trText(l, "opt_typographic_quotes"));
+    m_chkEmDash->setText(trText(l, "opt_em_dash"));
+    m_chkTypoEllipsis->setText(trText(l, "opt_typographic_ellipsis"));
+    m_lblSmartInputNote->setText(trText(l, "smart_input_note"));
+
+    m_grpUpdates->setTitle(trText(l, "grp_updates"));
+    m_chkAutoUpdates->setText(trText(l, "opt_auto_update"));
+    m_lblCurrentVerTitle->setText(trText(l, "lbl_current_version"));
+    m_lblCurrentVerValue->setText(QString("v%1").arg(QCoreApplication::applicationVersion()));
+    m_lblLastCheckTitle->setText(trText(l, "lbl_last_check"));
+    m_lblUpdStatusTitle->setText(trText(l, "lbl_update_status"));
+    m_btnCheckUpdates->setText(trText(l, "btn_check_updates"));
+    m_btnDownloadUpdate->setText(trText(l, "btn_download_update"));
+    m_btnSkipUpdate->setText(trText(l, "btn_skip_update"));
+    m_lblUpdatesPrivacy->setText(trText(l, "updates_privacy_note"));
 
     m_btnStart->setText(trText(l, "btn_start"));
     m_btnRestart->setText(trText(l, "btn_restart"));
@@ -508,6 +674,8 @@ void MainWindow::updateStatusUi() {
     m_btnToggleCurrWin->setEnabled(hasWin && m_status.running);
     m_btnToggleCurrWin->setText(
         m_status.active_window_excluded ? trText(l, "btn_include_curr") : trText(l, "btn_exclude_curr"));
+
+    updateUpdatesTabUi();
 }
 
 void MainWindow::onStatusUpdated(const DaemonStatusDto& status) {
@@ -518,11 +686,33 @@ void MainWindow::onStatusUpdated(const DaemonStatusDto& status) {
         {
             QSignalBlocker b1(m_chkEnabled);
             QSignalBlocker b2(m_chkAfterEnter);
+            QSignalBlocker b3(m_chkFixCapsLock);
+            QSignalBlocker b4(m_chkTypoQuotes);
+            QSignalBlocker b5(m_chkEmDash);
+            QSignalBlocker b6(m_chkTypoEllipsis);
+            QSignalBlocker b7(m_chkAutoUpdates);
             m_chkEnabled->setChecked(status.enabled);
             m_chkAfterEnter->setChecked(status.capitalize_after_enter);
+            m_chkFixCapsLock->setChecked(status.fix_accidental_caps_lock);
+            m_chkTypoQuotes->setChecked(status.typographic_quotes);
+            m_chkEmDash->setChecked(status.em_dash);
+            m_chkTypoEllipsis->setChecked(status.typographic_ellipsis);
+            m_chkAutoUpdates->setChecked(status.update_auto_check);
         }
         m_config.enabled = status.enabled;
         m_config.capitalize_after_enter = status.capitalize_after_enter;
+        m_config.fix_accidental_caps_lock = status.fix_accidental_caps_lock;
+        m_config.typographic_quotes = status.typographic_quotes;
+        m_config.em_dash = status.em_dash;
+        m_config.typographic_ellipsis = status.typographic_ellipsis;
+        m_config.update_auto_check = status.update_auto_check;
+        m_config.skipped_version = status.skipped_version;
+        if (status.last_update_check_unix > 0) {
+            m_config.last_check_timestamp = status.last_update_check_unix;
+        }
+        if (!status.latest_version.isEmpty()) {
+            m_config.last_known_version = status.latest_version;
+        }
 
         // Reload exclusions list in case tray toggled current app
         const GuiConfig diskCfg = ConfigManager::loadOrCreateDefault();
@@ -547,6 +737,11 @@ void MainWindow::saveAndNotifyDaemon() {
     m_config.capitalize_after_ellipsis = m_chkAfterEllipsis->isChecked();
     m_config.ignore_urls_and_emails = m_chkIgnoreUrls->isChecked();
     m_config.ignore_numbers = m_chkIgnoreUrls->isChecked();
+    m_config.fix_accidental_caps_lock = m_chkFixCapsLock->isChecked();
+    m_config.typographic_quotes = m_chkTypoQuotes->isChecked();
+    m_config.em_dash = m_chkEmDash->isChecked();
+    m_config.typographic_ellipsis = m_chkTypoEllipsis->isChecked();
+    m_config.update_auto_check = m_chkAutoUpdates->isChecked();
 
     m_config.classes.clear();
     for (int i = 0; i < m_listExclusions->count(); ++i) {
@@ -682,6 +877,193 @@ void MainWindow::onSaveHyprlandConf() {
             alreadySourced ? trText(m_config.language, "hypr_already_sourced")
                            : trText(m_config.language, "hypr_saved_msg"));
     }
+}
+
+void MainWindow::updateUpdatesTabUi() {
+    const QString& l = m_config.language;
+    const quint64 lastTs = m_status.last_update_check_unix > 0
+        ? m_status.last_update_check_unix
+        : m_config.last_check_timestamp;
+
+    if (lastTs == 0) {
+        m_lblLastCheckValue->setText(trText(l, "last_check_never"));
+    } else {
+        const QDateTime dt = QDateTime::fromSecsSinceEpoch(static_cast<qint64>(lastTs)).toLocalTime();
+        m_lblLastCheckValue->setText(dt.toString("yyyy-MM-dd HH:mm"));
+    }
+
+    const bool checking = m_guiCheckingUpdates || (m_status.running && m_status.update_check_status == "checking");
+    m_btnCheckUpdates->setEnabled(!checking);
+
+    const QString effectiveStatus = m_guiCheckingUpdates
+        ? QStringLiteral("checking")
+        : (!m_status.update_check_status.isEmpty()
+               ? m_status.update_check_status
+               : (m_config.update_auto_check ? QStringLiteral("") : QStringLiteral("disabled")));
+
+    if (effectiveStatus == "checking") {
+        m_lblUpdStatusValue->setText(trText(l, "upd_status_checking"));
+        m_lblUpdStatusValue->setStyleSheet("");
+    } else if (effectiveStatus == "update_available" && !m_status.latest_version.isEmpty()) {
+        m_lblUpdStatusValue->setText(trText(l, "upd_status_available").arg(m_status.latest_version));
+        m_lblUpdStatusValue->setStyleSheet("color: #16a34a; font-weight: 600;");
+    } else if (effectiveStatus == "skipped" && !m_status.latest_version.isEmpty()) {
+        m_lblUpdStatusValue->setText(trText(l, "upd_status_skipped").arg(m_status.latest_version));
+        m_lblUpdStatusValue->setStyleSheet("");
+    } else if (effectiveStatus == "up_to_date") {
+        m_lblUpdStatusValue->setText(trText(l, "upd_status_up_to_date"));
+        m_lblUpdStatusValue->setStyleSheet("");
+    } else if (effectiveStatus == "disabled") {
+        m_lblUpdStatusValue->setText(trText(l, "upd_status_disabled"));
+        m_lblUpdStatusValue->setStyleSheet("");
+    } else if (effectiveStatus == "error") {
+        m_lblUpdStatusValue->setText(trText(l, "upd_status_error").arg(m_status.update_check_error));
+        m_lblUpdStatusValue->setStyleSheet("color: #ef4444;");
+    } else {
+        m_lblUpdStatusValue->setText(trText(l, "upd_status_unknown"));
+        m_lblUpdStatusValue->setStyleSheet("");
+    }
+
+    const bool hasAvailable = m_status.update_available && !m_status.latest_version.isEmpty();
+    m_btnDownloadUpdate->setVisible(hasAvailable);
+    m_btnSkipUpdate->setVisible(hasAvailable && !m_status.update_skipped);
+
+    const QString skipped = !m_status.skipped_version.isEmpty()
+        ? m_status.skipped_version
+        : m_config.skipped_version;
+    m_btnClearSkip->setVisible(!skipped.isEmpty());
+    if (!skipped.isEmpty()) {
+        m_btnClearSkip->setText(trText(l, "btn_clear_skip").arg(skipped));
+    }
+}
+
+void MainWindow::onCheckUpdatesClicked() {
+    if (m_status.running) {
+        m_dbus->checkUpdates();
+        m_status.update_check_status = QStringLiteral("checking");
+        updateUpdatesTabUi();
+    } else {
+        checkUpdatesViaQtNetwork();
+    }
+}
+
+void MainWindow::onDownloadUpdateClicked() {
+    const QString target = sanitizeReleaseUrl(m_status.update_release_url);
+    QDesktopServices::openUrl(QUrl(target));
+}
+
+void MainWindow::onSkipUpdateClicked() {
+    if (m_status.latest_version.isEmpty()) return;
+    if (m_status.running) {
+        m_dbus->skipUpdateVersion(m_status.latest_version);
+    } else {
+        m_config.skipped_version = m_status.latest_version;
+        m_status.skipped_version = m_status.latest_version;
+        m_status.update_skipped = true;
+        m_status.update_check_status = QStringLiteral("skipped");
+        ConfigManager::save(m_config);
+        updateUpdatesTabUi();
+    }
+}
+
+void MainWindow::onClearSkippedClicked() {
+    if (m_status.running) {
+        m_dbus->skipUpdateVersion(QString());
+    } else {
+        m_config.skipped_version.clear();
+        m_status.skipped_version.clear();
+        m_status.update_skipped = false;
+        if (m_status.update_available) {
+            m_status.update_check_status = QStringLiteral("update_available");
+        }
+        ConfigManager::save(m_config);
+        updateUpdatesTabUi();
+    }
+}
+
+void MainWindow::checkUpdatesViaQtNetwork() {
+    if (m_guiCheckingUpdates || !m_nam) return;
+    m_guiCheckingUpdates = true;
+    updateUpdatesTabUi();
+
+    QNetworkRequest req{QUrl(QString::fromLatin1(kGithubReleasesApi))};
+    req.setRawHeader("Accept", "application/vnd.github+json");
+    req.setHeader(QNetworkRequest::UserAgentHeader,
+                  QString("AutoCaps/%1").arg(QCoreApplication::applicationVersion()));
+    req.setTransferTimeout(15000);
+
+    QNetworkReply* reply = m_nam->get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+        reply->deleteLater();
+        m_guiCheckingUpdates = false;
+        const quint64 now = static_cast<quint64>(QDateTime::currentSecsSinceEpoch());
+        m_config.last_check_timestamp = now;
+        m_status.last_update_check_unix = now;
+
+        if (reply->error() != QNetworkReply::NoError) {
+            m_status.update_check_status = QStringLiteral("error");
+            m_status.update_check_error = reply->errorString();
+            ConfigManager::save(m_config);
+            updateUpdatesTabUi();
+            return;
+        }
+
+        const QJsonDocument doc = QJsonDocument::fromJson(reply->readAll());
+        QJsonArray arr;
+        if (doc.isArray()) {
+            arr = doc.array();
+        } else if (doc.isObject()) {
+            arr.append(doc.object());
+        }
+
+        const QVersionNumber currentVer =
+            QVersionNumber::fromString(normalizeSemverCore(QCoreApplication::applicationVersion()));
+        QVersionNumber bestVer;
+        QString bestTag;
+        QString bestUrl;
+        bool foundAny = false;
+
+        for (const QJsonValue& val : arr) {
+            const QJsonObject rel = val.toObject();
+            if (rel.value("draft").toBool() || rel.value("prerelease").toBool()) continue;
+            bool pre = false;
+            const QString tag = rel.value("tag_name").toString();
+            const QString core = normalizeSemverCore(tag, &pre);
+            if (pre || core.isEmpty()) continue;
+            const QVersionNumber v = QVersionNumber::fromString(core);
+            if (v.isNull()) continue;
+            if (!foundAny || v > bestVer) {
+                foundAny = true;
+                bestVer = v;
+                bestTag = core;
+                bestUrl = sanitizeReleaseUrl(rel.value("html_url").toString());
+            }
+        }
+
+        if (!foundAny) {
+            m_status.update_available = false;
+            m_status.update_skipped = false;
+            m_status.update_check_status = QStringLiteral("up_to_date");
+            m_status.update_check_error.clear();
+        } else {
+            const bool avail = bestVer > currentVer;
+            const QVersionNumber skipVer =
+                QVersionNumber::fromString(normalizeSemverCore(m_config.skipped_version));
+            const bool skipped = avail && !skipVer.isNull() && skipVer == bestVer;
+
+            m_status.update_available = avail;
+            m_status.update_skipped = skipped;
+            m_status.latest_version = bestTag;
+            m_status.update_release_url = bestUrl;
+            m_status.update_check_error.clear();
+            m_status.update_check_status = avail
+                ? (skipped ? QStringLiteral("skipped") : QStringLiteral("update_available"))
+                : QStringLiteral("up_to_date");
+            m_config.last_known_version = bestTag;
+        }
+        ConfigManager::save(m_config);
+        updateUpdatesTabUi();
+    });
 }
 
 }  // namespace autocaps

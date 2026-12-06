@@ -13,6 +13,8 @@
 #include <QPushButton>
 #include <QTabWidget>
 
+class QNetworkAccessManager;
+
 namespace autocaps {
 
 class MainWindow : public QMainWindow {
@@ -34,6 +36,10 @@ private slots:
     void onHotkeyChanged();
     void onCopyBind();
     void onSaveHyprlandConf();
+    void onCheckUpdatesClicked();
+    void onDownloadUpdateClicked();
+    void onSkipUpdateClicked();
+    void onClearSkippedClicked();
 
 private:
     void setupUi();
@@ -41,11 +47,15 @@ private:
     void retranslateUi();
     void updateStatusUi();
     void updateBindPreview();
+    void updateUpdatesTabUi();
+    void checkUpdatesViaQtNetwork();
 
     GuiConfig m_config;
     DaemonStatusDto m_status;
     DbusClient* m_dbus = nullptr;
+    QNetworkAccessManager* m_nam = nullptr;
     bool m_updatingUi = false;
+    bool m_guiCheckingUpdates = false;
 
     // Header & status card
     QLabel* m_titleLabel = nullptr;
@@ -74,6 +84,14 @@ private:
     QComboBox* m_cmbLanguage = nullptr;
     QLabel* m_lblTheme = nullptr;
     QComboBox* m_cmbTheme = nullptr;
+
+    // Smart Input tab
+    QGroupBox* m_grpSmartInput = nullptr;
+    QCheckBox* m_chkFixCapsLock = nullptr;
+    QCheckBox* m_chkTypoQuotes = nullptr;
+    QCheckBox* m_chkEmDash = nullptr;
+    QCheckBox* m_chkTypoEllipsis = nullptr;
+    QLabel* m_lblSmartInputNote = nullptr;
 
     // Exclusions tab
     QLabel* m_lblCurrWinTitle = nullptr;
@@ -109,6 +127,22 @@ private:
 
     QGroupBox* m_grpSecurity = nullptr;
     QLabel* m_lblSecurityNote = nullptr;
+
+    // Updates tab
+    QGroupBox* m_grpUpdates = nullptr;
+    QCheckBox* m_chkAutoUpdates = nullptr;
+    QLabel* m_lblCurrentVerTitle = nullptr;
+    QLabel* m_lblCurrentVerValue = nullptr;
+    QLabel* m_lblLastCheckTitle = nullptr;
+    QLabel* m_lblLastCheckValue = nullptr;
+    QLabel* m_lblUpdStatusTitle = nullptr;
+    QLabel* m_lblUpdStatusValue = nullptr;
+    QPushButton* m_btnCheckUpdates = nullptr;
+    QPushButton* m_btnDownloadUpdate = nullptr;
+    QPushButton* m_btnSkipUpdate = nullptr;
+    QPushButton* m_btnClearSkip = nullptr;
+    QLabel* m_lblUpdatesPrivacy = nullptr;
+
     QLabel* m_lblConfigPath = nullptr;
 };
 

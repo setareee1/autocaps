@@ -1,5 +1,5 @@
 #define MyAppName "AutoCaps"
-#define MyAppVersion "0.1.0"
+#define MyAppVersion "0.2.0"
 #define MyAppPublisher "AutoCaps Contributors"
 #define MyAppURL "https://github.com/setareee1/autocaps"
 #define MyAppExeName "autocaps-gui.exe"

@@ -19,6 +19,10 @@ struct DaemonStatusDto {
     bool capitalize_after_sentence = true;
     bool capitalize_after_enter = true;
     bool capitalize_on_focus = true;
+    bool fix_accidental_caps_lock = false;
+    bool typographic_quotes = false;
+    bool em_dash = false;
+    bool typographic_ellipsis = false;
     QString language = "ru";
     QString active_window_class;
     bool active_window_excluded = false;
@@ -28,6 +32,15 @@ struct DaemonStatusDto {
     QStringList grabbed_devices;
     bool hyprland_connected = false;
     QString last_error;
+    bool update_auto_check = true;
+    bool update_available = false;
+    bool update_skipped = false;
+    QString latest_version;
+    QString update_release_url;
+    QString skipped_version;
+    quint64 last_update_check_unix = 0;
+    QString update_check_status;
+    QString update_check_error;
 };
 
 class DbusClient : public QObject {
@@ -42,6 +55,8 @@ public:
     void emergencyUngrab();
     void resumeGrab();
     void toggleCurrentAppExclusion();
+    void checkUpdates();
+    void skipUpdateVersion(const QString& version);
     void startDaemon();
 
 signals:

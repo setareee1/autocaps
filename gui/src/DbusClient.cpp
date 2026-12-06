@@ -214,6 +214,39 @@ void DbusClient::toggleCurrentAppExclusion() {
 #endif
 }
 
+void DbusClient::checkUpdates() {
+#ifdef Q_OS_WIN
+    sendPipeCommand("CheckUpdates");
+#else
+    QDBusInterface iface(kService, kPath, kInterface, QDBusConnection::sessionBus());
+    if (iface.isValid()) {
+        iface.asyncCall("CheckUpdates");
+    }
+#endif
+}
+
+void DbusClient::skipUpdateVersion(const QString& version) {
+#ifdef Q_OS_WIN
+    QLocalSocket sock;
+    sock.connectToServer(kPipeName);
+    if (!sock.waitForConnected(250)) {
+        return;
+    }
+    QJsonObject obj;
+    obj.insert("cmd", "SkipUpdateVersion");
+    obj.insert("version", version);
+    const QByteArray payload = QJsonDocument(obj).toJson(QJsonDocument::Compact) + "\n";
+    sock.write(payload);
+    sock.flush();
+    sock.waitForReadyRead(250);
+#else
+    QDBusInterface iface(kService, kPath, kInterface, QDBusConnection::sessionBus());
+    if (iface.isValid()) {
+        iface.asyncCall("SkipUpdateVersion", version);
+    }
+#endif
+}
+
 void DbusClient::startDaemon() {
 #ifdef Q_OS_WIN
     const QString sibling = QCoreApplication::applicationDirPath() + "/autocapsd.exe";
@@ -275,6 +308,10 @@ DaemonStatusDto DbusClient::parseStatusObject(const QJsonObject& o) {
     dto.capitalize_after_sentence = o.value("capitalize_after_sentence").toBool(true);
     dto.capitalize_after_enter = o.value("capitalize_after_enter").toBool(true);
     dto.capitalize_on_focus = o.value("capitalize_on_focus").toBool(true);
+    dto.fix_accidental_caps_lock = o.value("fix_accidental_caps_lock").toBool(false);
+    dto.typographic_quotes = o.value("typographic_quotes").toBool(false);
+    dto.em_dash = o.value("em_dash").toBool(false);
+    dto.typographic_ellipsis = o.value("typographic_ellipsis").toBool(false);
     dto.language = o.value("language").toString("ru");
     dto.active_window_class = o.value("active_window_class").toString();
     dto.active_window_excluded = o.value("active_window_excluded").toBool(false);
@@ -283,6 +320,15 @@ DaemonStatusDto DbusClient::parseStatusObject(const QJsonObject& o) {
     dto.caps_lock = o.value("caps_lock").toBool(false);
     dto.hyprland_connected = o.value("hyprland_connected").toBool(false);
     dto.last_error = o.value("last_error").toString();
+    dto.update_auto_check = o.value("update_auto_check").toBool(true);
+    dto.update_available = o.value("update_available").toBool(false);
+    dto.update_skipped = o.value("update_skipped").toBool(false);
+    dto.latest_version = o.value("latest_version").toString();
+    dto.update_release_url = o.value("update_release_url").toString();
+    dto.skipped_version = o.value("skipped_version").toString();
+    dto.last_update_check_unix = static_cast<quint64>(o.value("last_update_check_unix").toInteger(0));
+    dto.update_check_status = o.value("update_check_status").toString();
+    dto.update_check_error = o.value("update_check_error").toString();
 
     const QJsonArray devs = o.value("grabbed_devices").toArray();
     for (const QJsonValue& v : devs) {

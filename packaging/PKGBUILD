@@ -1,6 +1,6 @@
 # Maintainer: setare <mivuuu@users.noreply.github.com>
 pkgname=autocaps
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc="Smartphone-style auto-capitalization daemon and Qt6 settings GUI for Wayland/Hyprland"
 arch=('x86_64' 'aarch64')

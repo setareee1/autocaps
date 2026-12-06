@@ -4,8 +4,8 @@ use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
 use windows::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-    NOTIFYICONDATAW,
+    Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE,
+    NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos,
@@ -23,6 +23,9 @@ pub const CMD_OPEN_SETTINGS: usize = 1004;
 pub const CMD_RESTART: usize = 1005;
 pub const CMD_EMERGENCY_TOGGLE: usize = 1006;
 pub const CMD_EXIT: usize = 1007;
+pub const CMD_CHECK_UPDATES: usize = 1008;
+pub const CMD_DOWNLOAD_UPDATE: usize = 1009;
+pub const CMD_SKIP_UPDATE: usize = 1010;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WinTrayState {
@@ -87,6 +90,46 @@ impl WinTray {
             } else {
                 let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
             }
+        }
+    }
+
+    pub fn show_update_balloon(&self, version: &str, language: Language) {
+        if !self.added {
+            return;
+        }
+        let ru = language == Language::Ru;
+        let title = if ru {
+            format!("Доступно обновление AutoCaps v{version}")
+        } else {
+            format!("AutoCaps v{version} Update Available")
+        };
+        let body = if ru {
+            "Откройте Настройки или меню трея для скачивания со страницы GitHub Releases."
+        } else {
+            "Open Settings or the tray menu to download from GitHub Releases."
+        };
+
+        let mut nid = NOTIFYICONDATAW {
+            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: self.hwnd,
+            uID: 1,
+            uFlags: NIF_INFO,
+            dwInfoFlags: NIIF_INFO,
+            ..Default::default()
+        };
+
+        let title_w: Vec<u16> = title.encode_utf16().collect();
+        let tlen = title_w.len().min(nid.szInfoTitle.len() - 1);
+        nid.szInfoTitle[..tlen].copy_from_slice(&title_w[..tlen]);
+        nid.szInfoTitle[tlen] = 0;
+
+        let body_w: Vec<u16> = body.encode_utf16().collect();
+        let blen = body_w.len().min(nid.szInfo.len() - 1);
+        nid.szInfo[..blen].copy_from_slice(&body_w[..blen]);
+        nid.szInfo[blen] = 0;
+
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
         }
     }
 
@@ -205,6 +248,41 @@ impl WinTray {
             append_str(menu, app_flag, CMD_TOGGLE_CURRENT_APP, &app_label);
 
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            if status.update_available && !status.update_skipped {
+                let dl_label = if ru {
+                    format!("Доступно обновление v{}", status.latest_version)
+                } else {
+                    format!("Update available: v{}", status.latest_version)
+                };
+                let skip_label = if ru {
+                    format!("Пропустить версию v{}", status.latest_version)
+                } else {
+                    format!("Skip version v{}", status.latest_version)
+                };
+                append_str(menu, MF_STRING, CMD_DOWNLOAD_UPDATE, &dl_label);
+                append_str(menu, MF_STRING, CMD_SKIP_UPDATE, &skip_label);
+            }
+            let check_flag = if status.update_check_status == "checking" {
+                MF_STRING | MF_GRAYED
+            } else {
+                MF_STRING
+            };
+            append_str(
+                menu,
+                check_flag,
+                CMD_CHECK_UPDATES,
+                if status.update_check_status == "checking" {
+                    if ru {
+                        "Проверка обновлений..."
+                    } else {
+                        "Checking for updates..."
+                    }
+                } else if ru {
+                    "Проверить обновления"
+                } else {
+                    "Check for updates"
+                },
+            );
             append_str(
                 menu,
                 MF_STRING,

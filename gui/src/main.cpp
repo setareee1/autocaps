@@ -10,7 +10,7 @@ int main(int argc, char* argv[]) {
     QApplication app(argc, argv);
     app.setApplicationName("autocaps-gui");
     app.setApplicationDisplayName("AutoCaps");
-    app.setApplicationVersion("0.1.0");
+    app.setApplicationVersion("0.2.0");
     app.setDesktopFileName("autocaps");
 
     QIcon appIcon = QIcon::fromTheme("autocaps");

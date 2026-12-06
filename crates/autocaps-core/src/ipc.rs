@@ -8,6 +8,7 @@ pub const WINDOWS_PIPE_NAME: &str = r"\\.\pipe\autocaps-daemon";
 pub const WINDOWS_PIPE_SHORT: &str = "autocaps-daemon";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(default)]
 pub struct DaemonStatus {
     pub running: bool,
     pub pid: u32,
@@ -19,6 +20,10 @@ pub struct DaemonStatus {
     pub capitalize_after_sentence: bool,
     pub capitalize_after_enter: bool,
     pub capitalize_on_focus: bool,
+    pub fix_accidental_caps_lock: bool,
+    pub typographic_quotes: bool,
+    pub em_dash: bool,
+    pub typographic_ellipsis: bool,
     pub language: String,
     pub active_window_class: String,
     pub active_window_excluded: bool,
@@ -28,6 +33,15 @@ pub struct DaemonStatus {
     pub grabbed_devices: Vec<String>,
     pub hyprland_connected: bool,
     pub last_error: String,
+    pub update_auto_check: bool,
+    pub update_available: bool,
+    pub update_skipped: bool,
+    pub latest_version: String,
+    pub update_release_url: String,
+    pub skipped_version: String,
+    pub last_update_check_unix: u64,
+    pub update_check_status: String,
+    pub update_check_error: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -43,6 +57,8 @@ pub enum PipeRequest {
     EmergencyUngrab,
     ResumeGrab,
     OpenSettings,
+    CheckUpdates,
+    SkipUpdateVersion { version: String },
     Quit,
     GetStatus,
     Subscribe,

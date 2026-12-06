@@ -18,6 +18,8 @@ pub enum DbusCommand {
     EmergencyUngrab(oneshot::Sender<bool>),
     ResumeGrab(oneshot::Sender<bool>),
     OpenSettings(oneshot::Sender<bool>),
+    CheckUpdates(oneshot::Sender<bool>),
+    SkipUpdateVersion(String, oneshot::Sender<bool>),
     Quit(oneshot::Sender<bool>),
 }
 
@@ -124,6 +126,24 @@ impl DaemonDbusService {
             .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))
     }
 
+    async fn check_updates(&self) -> zbus::fdo::Result<bool> {
+        let (tx, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(DbusCommand::CheckUpdates(tx))
+            .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
+        rx.await
+            .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))
+    }
+
+    async fn skip_update_version(&self, version: String) -> zbus::fdo::Result<bool> {
+        let (tx, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(DbusCommand::SkipUpdateVersion(version, tx))
+            .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
+        rx.await
+            .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))
+    }
+
     async fn quit(&self) -> zbus::fdo::Result<bool> {
         let (tx, rx) = oneshot::channel();
         self.cmd_tx
@@ -170,6 +190,33 @@ pub async fn emit_status_changed(conn: &Connection, status: &DaemonStatus) {
                 debug!("Failed to emit StatusChanged signal: {e}");
             }
         }
+    }
+}
+
+pub async fn send_desktop_notification(conn: &Connection, summary: &str, body: &str) {
+    let hints: std::collections::HashMap<&str, zbus::zvariant::Value<'_>> =
+        std::collections::HashMap::new();
+    let actions: Vec<&str> = Vec::new();
+    let res = conn
+        .call_method(
+            Some("org.freedesktop.Notifications"),
+            "/org/freedesktop/Notifications",
+            Some("org.freedesktop.Notifications"),
+            "Notify",
+            &(
+                "AutoCaps",
+                0u32,
+                "autocaps-active",
+                summary,
+                body,
+                actions,
+                hints,
+                5000i32,
+            ),
+        )
+        .await;
+    if let Err(e) = res {
+        debug!("Failed to send desktop notification: {e}");
     }
 }
 

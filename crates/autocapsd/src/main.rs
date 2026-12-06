@@ -1,5 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod updater;
+
 #[cfg(unix)]
 mod dbus;
 #[cfg(unix)]
@@ -10,6 +12,8 @@ mod input;
 mod linux;
 #[cfg(unix)]
 mod tray;
+#[cfg(unix)]
+mod wayland_vk;
 #[cfg(unix)]
 mod xkb;
 

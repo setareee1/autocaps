@@ -254,6 +254,23 @@ GuiConfig ConfigManager::loadOrCreateDefault() {
             else if (key == "ignore_numbers") cfg.ignore_numbers = asBool(cfg.ignore_numbers);
             else if (key == "grab_virtual_keyboards") cfg.grab_virtual_keyboards = asBool(cfg.grab_virtual_keyboards);
             else if (key == "ungrab_when_disabled") cfg.ungrab_when_disabled = asBool(cfg.ungrab_when_disabled);
+        } else if (section == "smart_input") {
+            if (key == "fix_accidental_caps_lock") cfg.fix_accidental_caps_lock = asBool(cfg.fix_accidental_caps_lock);
+            else if (key == "typographic_quotes") cfg.typographic_quotes = asBool(cfg.typographic_quotes);
+            else if (key == "em_dash") cfg.em_dash = asBool(cfg.em_dash);
+            else if (key == "typographic_ellipsis") cfg.typographic_ellipsis = asBool(cfg.typographic_ellipsis);
+        } else if (section == "updates") {
+            if (key == "auto_check") cfg.update_auto_check = asBool(cfg.update_auto_check);
+            else if (key == "check_interval_hours") {
+                bool ok = false;
+                quint32 h = val.toUInt(&ok);
+                if (ok && h > 0) cfg.update_check_interval_hours = h;
+            } else if (key == "skipped_version") cfg.skipped_version = parseTomlStringValue(val);
+            else if (key == "last_check_timestamp") {
+                bool ok = false;
+                quint64 ts = val.toULongLong(&ok);
+                if (ok) cfg.last_check_timestamp = ts;
+            } else if (key == "last_known_version") cfg.last_known_version = parseTomlStringValue(val);
         } else if (section == "appearance") {
             if (key == "theme") cfg.theme = parseTomlStringValue(val);
             else if (key == "show_tray_notifications") cfg.show_tray_notifications = asBool(cfg.show_tray_notifications);
@@ -293,6 +310,19 @@ bool ConfigManager::save(const GuiConfig& cfg) {
     out << "ignore_numbers = " << b(cfg.ignore_numbers) << "\n";
     out << "grab_virtual_keyboards = " << b(cfg.grab_virtual_keyboards) << "\n";
     out << "ungrab_when_disabled = " << b(cfg.ungrab_when_disabled) << "\n\n";
+
+    out << "[smart_input]\n";
+    out << "fix_accidental_caps_lock = " << b(cfg.fix_accidental_caps_lock) << "\n";
+    out << "typographic_quotes = " << b(cfg.typographic_quotes) << "\n";
+    out << "em_dash = " << b(cfg.em_dash) << "\n";
+    out << "typographic_ellipsis = " << b(cfg.typographic_ellipsis) << "\n\n";
+
+    out << "[updates]\n";
+    out << "auto_check = " << b(cfg.update_auto_check) << "\n";
+    out << "check_interval_hours = " << cfg.update_check_interval_hours << "\n";
+    out << "skipped_version = \"" << escapeToml(cfg.skipped_version) << "\"\n";
+    out << "last_check_timestamp = " << cfg.last_check_timestamp << "\n";
+    out << "last_known_version = \"" << escapeToml(cfg.last_known_version) << "\"\n\n";
 
     out << "[appearance]\n";
     out << "theme = \"" << escapeToml(cfg.theme) << "\"\n";

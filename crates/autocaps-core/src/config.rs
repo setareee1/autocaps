@@ -201,8 +201,41 @@ pub fn default_excluded_classes() -> Vec<String> {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(default)]
+pub struct SmartInputConfig {
+    pub fix_accidental_caps_lock: bool,
+    pub typographic_quotes: bool,
+    pub em_dash: bool,
+    pub typographic_ellipsis: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct UpdatesConfig {
+    pub auto_check: bool,
+    pub check_interval_hours: u32,
+    pub skipped_version: String,
+    pub last_check_timestamp: u64,
+    pub last_known_version: String,
+}
+
+impl Default for UpdatesConfig {
+    fn default() -> Self {
+        Self {
+            auto_check: true,
+            check_interval_hours: 24,
+            skipped_version: String::new(),
+            last_check_timestamp: 0,
+            last_known_version: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(default)]
 pub struct Config {
     pub general: GeneralConfig,
+    pub smart_input: SmartInputConfig,
+    pub updates: UpdatesConfig,
     pub appearance: AppearanceConfig,
     pub hotkey: HotkeyConfig,
     pub exclusions: ExclusionsConfig,
@@ -419,5 +452,44 @@ mod tests {
         let loaded = Config::load_from(&tmp).expect("load config");
         assert_eq!(cfg, loaded);
         let _ = fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn v010_config_migrates_cleanly_with_smart_input_disabled() {
+        let v010_toml = r#"
+[general]
+enabled = true
+language = "en"
+capitalize_after_sentence = true
+capitalize_after_enter = false
+
+[appearance]
+theme = "dark"
+
+[hotkey]
+modifiers = "CTRL ALT"
+key = "C"
+
+[exclusions]
+classes = ["kitty"]
+custom_abbreviations = ["corp"]
+"#;
+        let parsed: Config = toml::from_str(v010_toml).expect("parse v0.1.0 config");
+        assert!(parsed.general.enabled);
+        assert_eq!(parsed.general.language, Language::En);
+        assert!(!parsed.general.capitalize_after_enter);
+        assert_eq!(parsed.appearance.theme, ThemeMode::Dark);
+        assert_eq!(parsed.exclusions.classes, vec!["kitty"]);
+
+        // All smart input features must default to false on migration
+        assert!(!parsed.smart_input.fix_accidental_caps_lock);
+        assert!(!parsed.smart_input.typographic_quotes);
+        assert!(!parsed.smart_input.em_dash);
+        assert!(!parsed.smart_input.typographic_ellipsis);
+
+        // Updates config uses safe defaults
+        assert!(parsed.updates.auto_check);
+        assert_eq!(parsed.updates.check_interval_hours, 24);
+        assert!(parsed.updates.skipped_version.is_empty());
     }
 }
