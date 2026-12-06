@@ -119,6 +119,7 @@ async fn run_daemon() -> anyhow::Result<()> {
     let mut sigterm = signal(SignalKind::terminate())?;
     let mut sigusr1 = signal(SignalKind::user_defined1())?;
 
+    let mut active_window_address = String::new();
     let mut active_window_class = String::new();
     let mut active_window_excluded = false;
     let mut hyprland_connected = false;
@@ -199,8 +200,9 @@ async fn run_daemon() -> anyhow::Result<()> {
                         hyprland_connected = conn;
                         status_dirty = true;
                     }
-                    HyprEvent::ActiveWindow { class } => {
-                        if class != active_window_class {
+                    HyprEvent::ActiveWindow { address, class } => {
+                        if address != active_window_address || class != active_window_class {
+                            active_window_address = address;
                             active_window_class = class;
                             active_window_excluded = config.is_class_excluded(&active_window_class);
                             engine.on_window_focus_changed(active_window_excluded);

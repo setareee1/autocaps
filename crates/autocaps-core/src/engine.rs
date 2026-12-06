@@ -42,6 +42,8 @@ pub enum KeyEventInput {
     Backspace {
         has_non_shift_mods: bool,
     },
+    SelectAll,
+    Escape,
     Navigation,
 }
 
@@ -100,6 +102,7 @@ pub struct AutoCapsEngine {
     capitalize_next: bool,
     sentence_ended: bool,
     sentence_ended_ellipsis: bool,
+    just_selected_all: bool,
     history: Vec<HistoryItem>,
 }
 
@@ -111,6 +114,7 @@ impl AutoCapsEngine {
             capitalize_next: start_cap,
             sentence_ended: false,
             sentence_ended_ellipsis: false,
+            just_selected_all: false,
             history: Vec::with_capacity(MAX_HISTORY),
         }
     }
@@ -145,6 +149,7 @@ impl AutoCapsEngine {
         self.history.clear();
         self.sentence_ended = false;
         self.sentence_ended_ellipsis = false;
+        self.just_selected_all = false;
         self.capitalize_next = capitalize_next;
     }
 
@@ -157,6 +162,22 @@ impl AutoCapsEngine {
         }
 
         match input {
+            KeyEventInput::SelectAll => {
+                self.history.clear();
+                self.sentence_ended = false;
+                self.sentence_ended_ellipsis = false;
+                self.just_selected_all = true;
+                self.capitalize_next = false;
+                EngineDecision {
+                    inject_shift: false,
+                }
+            }
+            KeyEventInput::Escape => {
+                self.just_selected_all = false;
+                EngineDecision {
+                    inject_shift: false,
+                }
+            }
             KeyEventInput::Navigation => {
                 self.reset_context(false);
                 EngineDecision {
@@ -164,7 +185,11 @@ impl AutoCapsEngine {
                 }
             }
             KeyEventInput::Backspace { has_non_shift_mods } => {
-                if has_non_shift_mods {
+                let was_select_all = self.just_selected_all;
+                self.just_selected_all = false;
+                if was_select_all && !has_non_shift_mods {
+                    self.reset_context(self.settings.capitalize_after_sentence);
+                } else if has_non_shift_mods {
                     self.reset_context(false);
                 } else if let Some(prev) = self.history.pop() {
                     self.capitalize_next = prev.prev_capitalize_next;
@@ -194,6 +219,7 @@ impl AutoCapsEngine {
                 }
             }
             KeyEventInput::Space { has_non_shift_mods } => {
+                self.just_selected_all = false;
                 if has_non_shift_mods {
                     self.reset_context(false);
                     return EngineDecision {
@@ -243,6 +269,11 @@ impl AutoCapsEngine {
                     return EngineDecision {
                         inject_shift: false,
                     };
+                }
+
+                if self.just_selected_all {
+                    self.just_selected_all = false;
+                    self.capitalize_next = self.settings.capitalize_after_sentence;
                 }
 
                 // Decide if we inject Shift before updating history.
@@ -678,5 +709,34 @@ mod tests {
         cfg.general.capitalize_after_ellipsis = true;
         let mut engine_cap = AutoCapsEngine::new(EngineSettings::from(&cfg));
         assert_eq!(simulate_text(&mut engine_cap, "ну... ладно."), "Ну... Ладно.");
+    }
+
+    #[test]
+    fn escape_preserves_sentence_start_and_select_all_recapitalizes() {
+        let mut engine = default_engine();
+        engine.process_key(KeyEventInput::Escape);
+        let d = engine.process_key(KeyEventInput::Char {
+            unshifted_char: Some('п'),
+            effective_char: Some('п'),
+            can_auto_capitalize: true,
+            shift_held: false,
+            caps_lock: false,
+            has_non_shift_mods: false,
+        });
+        assert!(d.inject_shift);
+
+        engine.process_key(KeyEventInput::SelectAll);
+        engine.process_key(KeyEventInput::Backspace {
+            has_non_shift_mods: false,
+        });
+        let d2 = engine.process_key(KeyEventInput::Char {
+            unshifted_char: Some('п'),
+            effective_char: Some('п'),
+            can_auto_capitalize: true,
+            shift_held: false,
+            caps_lock: false,
+            has_non_shift_mods: false,
+        });
+        assert!(d2.inject_shift);
     }
 }

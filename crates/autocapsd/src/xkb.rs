@@ -106,15 +106,20 @@ impl XkbMapper {
         &self,
         key: KeyCode,
         shift_held: bool,
+        ctrl_only: bool,
         altgr_held: bool,
         caps_lock: bool,
         has_non_shift_mods: bool,
     ) -> KeyEventInput {
+        if ctrl_only && key == KeyCode::KEY_A && !shift_held {
+            return KeyEventInput::SelectAll;
+        }
         match key {
             KeyCode::KEY_ENTER | KeyCode::KEY_KPENTER => KeyEventInput::Enter { has_non_shift_mods },
             KeyCode::KEY_SPACE => KeyEventInput::Space { has_non_shift_mods },
             KeyCode::KEY_TAB => KeyEventInput::Tab { has_non_shift_mods },
             KeyCode::KEY_BACKSPACE => KeyEventInput::Backspace { has_non_shift_mods },
+            KeyCode::KEY_ESC => KeyEventInput::Escape,
             KeyCode::KEY_LEFT
             | KeyCode::KEY_RIGHT
             | KeyCode::KEY_UP
@@ -123,8 +128,7 @@ impl XkbMapper {
             | KeyCode::KEY_END
             | KeyCode::KEY_PAGEUP
             | KeyCode::KEY_PAGEDOWN
-            | KeyCode::KEY_DELETE
-            | KeyCode::KEY_ESC => KeyEventInput::Navigation,
+            | KeyCode::KEY_DELETE => KeyEventInput::Navigation,
             _ => {
                 let xkb_kc: xkb::Keycode = (key.code() + EVDEV_TO_XKB_OFFSET).into();
                 let unshifted = self.char_at_level(xkb_kc, 0);
@@ -249,7 +253,7 @@ mod tests {
         // Layout 0: English (US)
         mapper.set_layout_index(0);
         assert_eq!(
-            mapper.classify_key(KeyCode::KEY_A, false, false, false, false),
+            mapper.classify_key(KeyCode::KEY_A, false, false, false, false, false),
             KeyEventInput::Char {
                 unshifted_char: Some('a'),
                 effective_char: Some('a'),
@@ -260,7 +264,7 @@ mod tests {
             }
         );
         assert_eq!(
-            mapper.classify_key(KeyCode::KEY_DOT, false, false, false, false),
+            mapper.classify_key(KeyCode::KEY_DOT, false, false, false, false, false),
             KeyEventInput::Char {
                 unshifted_char: Some('.'),
                 effective_char: Some('.'),
@@ -274,7 +278,7 @@ mod tests {
         // Layout 1: Russian
         mapper.set_layout_index(1);
         assert_eq!(
-            mapper.classify_key(KeyCode::KEY_DOT, false, false, false, false),
+            mapper.classify_key(KeyCode::KEY_DOT, false, false, false, false, false),
             KeyEventInput::Char {
                 unshifted_char: Some('ю'),
                 effective_char: Some('ю'),
@@ -285,7 +289,7 @@ mod tests {
             }
         );
         assert_eq!(
-            mapper.classify_key(KeyCode::KEY_SLASH, false, false, false, false),
+            mapper.classify_key(KeyCode::KEY_SLASH, false, false, false, false, false),
             KeyEventInput::Char {
                 unshifted_char: Some('.'),
                 effective_char: Some('.'),
@@ -296,7 +300,7 @@ mod tests {
             }
         );
         assert_eq!(
-            mapper.classify_key(KeyCode::KEY_7, true, false, false, false),
+            mapper.classify_key(KeyCode::KEY_7, true, false, false, false, false),
             KeyEventInput::Char {
                 unshifted_char: Some('7'),
                 effective_char: Some('?'),

@@ -12,6 +12,7 @@ use tracing::{debug, info, warn};
 pub enum HyprEvent {
     Connected(bool),
     ActiveWindow {
+        address: String,
         class: String,
     },
     LayoutState {
@@ -24,6 +25,8 @@ pub enum HyprEvent {
 
 #[derive(Debug, Deserialize, Default)]
 struct ActiveWindowJson {
+    #[serde(default)]
+    address: String,
     #[serde(default)]
     class: String,
     #[serde(default, rename = "initialClass")]
@@ -99,7 +102,7 @@ impl HyprClient {
         Ok(resp)
     }
 
-    pub async fn fetch_active_window_class(&self) -> anyhow::Result<String> {
+    pub async fn fetch_active_window(&self) -> anyhow::Result<(String, String)> {
         let raw = self.query_raw("j/activewindow").await?;
         let parsed: ActiveWindowJson = serde_json::from_str(&raw)?;
         let class = if !parsed.class.trim().is_empty() {
@@ -107,7 +110,7 @@ impl HyprClient {
         } else {
             parsed.initial_class
         };
-        Ok(class.trim().to_string())
+        Ok((parsed.address.trim().to_string(), class.trim().to_string()))
     }
 
     pub async fn fetch_keyboard_state(
@@ -263,8 +266,8 @@ pub async fn run_hyprland_listener(
 }
 
 async fn sync_full_state(client: &HyprClient, tx: &mpsc::UnboundedSender<HyprEvent>) {
-    if let Ok(class) = client.fetch_active_window_class().await {
-        let _ = tx.send(HyprEvent::ActiveWindow { class });
+    if let Ok((address, class)) = client.fetch_active_window().await {
+        let _ = tx.send(HyprEvent::ActiveWindow { address, class });
     }
     if let Ok((rmlvo, active_layout_index, active_layout_name, caps_lock)) =
         client.fetch_keyboard_state().await
@@ -288,29 +291,14 @@ async fn handle_event_line(
     };
 
     match event_name {
-        "activewindow" => {
-            let class = payload
-                .split_once(',')
-                .map(|(c, _)| c.trim())
-                .unwrap_or("")
-                .to_string();
-            if class.is_empty() {
-                if let Ok(fetched) = client.fetch_active_window_class().await {
-                    let _ = tx.send(HyprEvent::ActiveWindow { class: fetched });
-                } else {
-                    let _ = tx.send(HyprEvent::ActiveWindow {
-                        class: String::new(),
-                    });
-                }
-            } else {
-                let _ = tx.send(HyprEvent::ActiveWindow { class });
-            }
-        }
         "activewindowv2" => {
             if payload.trim().is_empty() {
                 let _ = tx.send(HyprEvent::ActiveWindow {
+                    address: String::new(),
                     class: String::new(),
                 });
+            } else if let Ok((address, class)) = client.fetch_active_window().await {
+                let _ = tx.send(HyprEvent::ActiveWindow { address, class });
             }
         }
         "activelayout" | "configreloaded" => {

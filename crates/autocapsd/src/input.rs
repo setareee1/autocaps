@@ -42,6 +42,7 @@ struct VirtualOutput {
     device: VirtualDevice,
     held_keys: HashSet<u16>,
     own_devnodes: HashSet<PathBuf>,
+    synthetic_shift_for_key: Option<KeyCode>,
 }
 
 impl VirtualOutput {
@@ -88,6 +89,7 @@ impl VirtualOutput {
             device,
             held_keys: HashSet::new(),
             own_devnodes,
+            synthetic_shift_for_key: None,
         })
     }
 
@@ -107,13 +109,20 @@ impl VirtualOutput {
         }
     }
 
-    fn emit_capitalized_key(&mut self, key: KeyCode) {
+    fn release_synthetic_shift_if_active(&mut self, phys_shift_held: bool) {
+        if self.synthetic_shift_for_key.take().is_some() && !phys_shift_held {
+            self.emit_key(KeyCode::KEY_LEFTSHIFT, 0);
+        }
+    }
+
+    fn emit_capitalized_key_down(&mut self, key: KeyCode) {
         self.emit_key(KeyCode::KEY_LEFTSHIFT, 1);
         self.emit_key(key, 1);
-        self.emit_key(KeyCode::KEY_LEFTSHIFT, 0);
+        self.synthetic_shift_for_key = Some(key);
     }
 
     fn release_all(&mut self) {
+        self.synthetic_shift_for_key = None;
         let mut to_release: Vec<u16> = self.held_keys.drain().collect();
         // Always ensure modifiers are released even if tracking drifted.
         for mod_key in [
@@ -446,6 +455,12 @@ impl InputRuntime {
                     self.caps_lock = !self.caps_lock;
                 }
 
+                // Release any pending synthetic Shift before processing a new key press
+                if value == 1 && key != KeyCode::KEY_LEFTSHIFT && key != KeyCode::KEY_RIGHTSHIFT {
+                    let phys_shift = self.shift_held();
+                    self.virtual_out.release_synthetic_shift_if_active(phys_shift);
+                }
+
                 // Pass through releases, repeats, modifiers, disabled state, or excluded apps untouched
                 if value != 1
                     || is_modifier_key(key)
@@ -453,17 +468,26 @@ impl InputRuntime {
                     || active_window_excluded
                     || self.grab_paused
                 {
+                    let releasing_capitalized =
+                        value == 0 && self.virtual_out.synthetic_shift_for_key == Some(key);
                     self.virtual_out.emit_key(key, value);
+                    if releasing_capitalized {
+                        let phys_shift = self.shift_held();
+                        self.virtual_out.release_synthetic_shift_if_active(phys_shift);
+                    }
                     return;
                 }
 
                 let shift_held = self.shift_held();
                 let altgr_held = self.altgr_held();
+                let ctrl_only =
+                    self.ctrl_held() && !self.alt_held() && !altgr_held && !self.super_held();
                 let has_non_shift_mods = self.has_non_shift_mods();
 
                 let classified: KeyEventInput = xkb.classify_key(
                     key,
                     shift_held,
+                    ctrl_only,
                     altgr_held,
                     self.caps_lock,
                     has_non_shift_mods,
@@ -471,7 +495,7 @@ impl InputRuntime {
                 let decision = engine.process_key(classified);
 
                 if decision.inject_shift && !shift_held && !self.caps_lock {
-                    self.virtual_out.emit_capitalized_key(key);
+                    self.virtual_out.emit_capitalized_key_down(key);
                 } else {
                     self.virtual_out.emit_key(key, value);
                 }
