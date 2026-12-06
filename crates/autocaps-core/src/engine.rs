@@ -128,6 +128,35 @@ struct HistoryItem {
     quote_pushed: Option<QuoteEntry>,
     quote_popped: Option<QuoteEntry>,
     is_closing_quote: bool,
+    em_dash_from_double_hyphen: bool,
+    em_dash_after_space_or_start: bool,
+}
+
+impl HistoryItem {
+    fn simple(
+        ch: char,
+        raw_code: u16,
+        caps_lock_on: bool,
+        shift_held: bool,
+        prev_capitalize_next: bool,
+        prev_sentence_ended: bool,
+        prev_sentence_ended_ellipsis: bool,
+    ) -> Self {
+        Self {
+            ch,
+            raw_code,
+            caps_lock_on,
+            shift_held,
+            prev_capitalize_next,
+            prev_sentence_ended,
+            prev_sentence_ended_ellipsis,
+            quote_pushed: None,
+            quote_popped: None,
+            is_closing_quote: false,
+            em_dash_from_double_hyphen: false,
+            em_dash_after_space_or_start: false,
+        }
+    }
 }
 
 /// Tracks whether the start of `history` (or empty `history`) is a known text/line start
@@ -410,14 +439,7 @@ impl AutoCapsEngine {
                     self.try_fix_accidental_caps_at_boundary()
                 } else {
                     None
-                }
-                .or_else(|| {
-                    if self.settings.em_dash {
-                        self.try_em_dash_at_space()
-                    } else {
-                        None
-                    }
-                });
+                };
 
                 let should_cap = if self.settings.capitalize_after_sentence && self.sentence_ended {
                     self.should_capitalize_after_boundary()
@@ -510,7 +532,17 @@ impl AutoCapsEngine {
                     }
                 }
 
-                // 3. Accidental Caps Lock correction (e.g. `пРИ` -> `При`, `hEL` -> `Hel`, or `нУ.` -> `Ну.`)
+                // 3. Em-dash (`--` -> `—`, and `---` revert for horizontal rules)
+                if ch == '-' && !shift_held && self.settings.em_dash {
+                    if let Some(rep) = self.try_em_dash_on_hyphen(raw_code) {
+                        return EngineDecision {
+                            inject_shift: false,
+                            replacement: Some(rep),
+                        };
+                    }
+                }
+
+                // 4. Accidental Caps Lock correction (e.g. `пРИ` -> `При`, `hEL` -> `Hel`, or `нУ.` -> `Ну.`)
                 if self.settings.fix_accidental_caps_lock {
                     if let Some(rep) =
                         self.try_fix_accidental_caps_on_char(ch, raw_code, shift_held, caps_lock)
@@ -529,23 +561,20 @@ impl AutoCapsEngine {
                     replacement = self.try_fix_accidental_caps_at_boundary();
                 }
 
-                // 4. Em-dash between joined letters without spaces: `слово--слово` -> `слово—слово`
-                if replacement.is_none() && self.settings.em_dash && ch.is_alphabetic() {
-                    replacement = self.try_em_dash_before_letter();
+                // Revert automatic `--` -> `—` back to `--` if followed by CLI flag (`--help`) or code (`i--;`, `a-->b`)
+                if replacement.is_none() && self.settings.em_dash {
+                    replacement = self.try_revert_em_dash_on_char(ch);
                 }
 
-                self.push_history_full(HistoryItem {
+                self.push_history_full(HistoryItem::simple(
                     ch,
                     raw_code,
-                    caps_lock_on: caps_lock,
+                    caps_lock,
                     shift_held,
-                    prev_capitalize_next: self.capitalize_next,
-                    prev_sentence_ended: self.sentence_ended,
-                    prev_sentence_ended_ellipsis: self.sentence_ended_ellipsis,
-                    quote_pushed: None,
-                    quote_popped: None,
-                    is_closing_quote: false,
-                });
+                    self.capitalize_next,
+                    self.sentence_ended,
+                    self.sentence_ended_ellipsis,
+                ));
 
                 if ch.is_alphabetic() || ch.is_ascii_digit() {
                     self.capitalize_next = false;
@@ -663,18 +692,15 @@ impl AutoCapsEngine {
     }
 
     fn push_history_char(&mut self, ch: char) {
-        self.push_history_full(HistoryItem {
+        self.push_history_full(HistoryItem::simple(
             ch,
-            raw_code: 0,
-            caps_lock_on: false,
-            shift_held: false,
-            prev_capitalize_next: self.capitalize_next,
-            prev_sentence_ended: self.sentence_ended,
-            prev_sentence_ended_ellipsis: self.sentence_ended_ellipsis,
-            quote_pushed: None,
-            quote_popped: None,
-            is_closing_quote: false,
-        });
+            0,
+            false,
+            false,
+            self.capitalize_next,
+            self.sentence_ended,
+            self.sentence_ended_ellipsis,
+        ));
     }
 
     fn push_history_full(&mut self, item: HistoryItem) {
@@ -781,15 +807,16 @@ impl AutoCapsEngine {
             self.quote_stack.push(entry);
             self.push_history_full(HistoryItem {
                 ch: entry.open_char,
-                raw_code,
-                caps_lock_on: false,
-                shift_held: true,
-                prev_capitalize_next: self.capitalize_next,
-                prev_sentence_ended: self.sentence_ended,
-                prev_sentence_ended_ellipsis: self.sentence_ended_ellipsis,
                 quote_pushed: Some(entry),
-                quote_popped: None,
-                is_closing_quote: false,
+                ..HistoryItem::simple(
+                    entry.open_char,
+                    raw_code,
+                    false,
+                    true,
+                    self.capitalize_next,
+                    self.sentence_ended,
+                    self.sentence_ended_ellipsis,
+                )
             });
             // Preserve `capitalize_next` inside opening quotes so `"привет"` -> `«Привет»`
             self.sentence_ended = false;
@@ -818,15 +845,17 @@ impl AutoCapsEngine {
 
             self.push_history_full(HistoryItem {
                 ch: close_ch,
-                raw_code,
-                caps_lock_on: false,
-                shift_held: true,
-                prev_capitalize_next: self.capitalize_next,
-                prev_sentence_ended: self.sentence_ended,
-                prev_sentence_ended_ellipsis: self.sentence_ended_ellipsis,
-                quote_pushed: None,
                 quote_popped: popped,
                 is_closing_quote: true,
+                ..HistoryItem::simple(
+                    close_ch,
+                    raw_code,
+                    false,
+                    true,
+                    self.capitalize_next,
+                    self.sentence_ended,
+                    self.sentence_ended_ellipsis,
+                )
             });
             // Preserve `sentence_ended` across closing quote like `«Привет!» Как дела?`
             self.capitalize_next = false;
@@ -862,18 +891,15 @@ impl AutoCapsEngine {
         let _dot2 = self.pop_history_item()?;
         let dot1 = self.pop_history_item()?;
 
-        self.push_history_full(HistoryItem {
-            ch: '…',
+        self.push_history_full(HistoryItem::simple(
+            '…',
             raw_code,
-            caps_lock_on: false,
-            shift_held: false,
-            prev_capitalize_next: dot1.prev_capitalize_next,
-            prev_sentence_ended: dot1.prev_sentence_ended,
-            prev_sentence_ended_ellipsis: dot1.prev_sentence_ended_ellipsis,
-            quote_pushed: None,
-            quote_popped: None,
-            is_closing_quote: false,
-        });
+            false,
+            false,
+            dot1.prev_capitalize_next,
+            dot1.prev_sentence_ended,
+            dot1.prev_sentence_ended_ellipsis,
+        ));
 
         let token_before_ellipsis = self.current_token_before_last();
         if self.settings.ignore_urls_and_emails
@@ -896,90 +922,142 @@ impl AutoCapsEngine {
         })
     }
 
-    fn try_em_dash_at_space(&mut self) -> Option<TextReplacement> {
-        let len = self.history.len();
-        if len < 2 || self.history[len - 1].ch != '-' || self.history[len - 2].ch != '-' {
+    fn try_em_dash_on_hyphen(&mut self, raw_code: u16) -> Option<TextReplacement> {
+        let last = self.history.back().copied()?;
+
+        // Typing a 3rd '-' after automatic '--' -> '—' reverts to horizontal rule '---'
+        if last.ch == '—' && last.em_dash_from_double_hyphen {
+            let em_item = self.pop_history_item()?;
+            self.capitalize_next = em_item.prev_capitalize_next;
+            self.sentence_ended = em_item.prev_sentence_ended;
+            self.sentence_ended_ellipsis = em_item.prev_sentence_ended_ellipsis;
+            for _ in 0..3 {
+                self.push_history_char('-');
+                self.capitalize_next = false;
+                self.sentence_ended = false;
+                self.sentence_ended_ellipsis = false;
+            }
+            return Some(TextReplacement {
+                backspaces: 1,
+                insert_text: "---".to_string(),
+                suppress_current_key: true,
+                turn_off_caps_lock: false,
+                replay_key_codes: Vec::new(),
+            });
+        }
+
+        if last.ch != '-' {
             return None;
         }
 
-        let before = if len >= 3 {
-            Some(self.history[len - 3].ch)
+        let len = self.history.len();
+        let before = if len >= 2 {
+            Some(self.history[len - 2].ch)
         } else {
             None
         };
 
-        let valid_before = match before {
-            None => self.origin == BufferOrigin::ConfirmedStart,
-            Some(c) => {
-                c.is_whitespace()
-                    || matches!(c, '(' | '[' | '{' | '«' | '„' | '“' | '‘')
-            }
-        };
-        if !valid_before {
+        // Do not convert ----, —--, or numeric ranges like 10--20
+        if matches!(before, Some('-' | '—')) || before.is_some_and(|c| c.is_ascii_digit()) {
             return None;
         }
 
-        let _d2 = self.pop_history_item()?;
+        let token = self.current_raw_token();
+        if looks_like_url_or_shell_token(&token) {
+            return None;
+        }
+
+        let after_space_or_start = match before {
+            None => true,
+            Some(c) => {
+                c.is_whitespace() || matches!(c, '(' | '[' | '{' | '«' | '„' | '“' | '‘')
+            }
+        };
+
         let d1 = self.pop_history_item()?;
         self.push_history_full(HistoryItem {
-            ch: '—',
-            raw_code: 0,
-            caps_lock_on: false,
-            shift_held: false,
-            prev_capitalize_next: d1.prev_capitalize_next,
-            prev_sentence_ended: d1.prev_sentence_ended,
-            prev_sentence_ended_ellipsis: d1.prev_sentence_ended_ellipsis,
-            quote_pushed: None,
-            quote_popped: None,
-            is_closing_quote: false,
+            em_dash_from_double_hyphen: true,
+            em_dash_after_space_or_start: after_space_or_start,
+            ..HistoryItem::simple(
+                '—',
+                raw_code,
+                false,
+                false,
+                d1.prev_capitalize_next,
+                d1.prev_sentence_ended,
+                d1.prev_sentence_ended_ellipsis,
+            )
         });
+        // Preserve `capitalize_next` at start/opening context (`-- привет` -> `— Привет`),
+        // clear any sentence_ended state.
+        self.capitalize_next = d1.prev_capitalize_next;
+        self.sentence_ended = false;
+        self.sentence_ended_ellipsis = false;
 
         Some(TextReplacement {
-            backspaces: 2,
+            backspaces: 1,
             insert_text: "—".to_string(),
+            suppress_current_key: true,
+            turn_off_caps_lock: false,
+            replay_key_codes: Vec::new(),
+        })
+    }
+
+    fn try_revert_em_dash_on_char(&mut self, ch: char) -> Option<TextReplacement> {
+        let last = self.history.back().copied()?;
+        if last.ch != '—' || !last.em_dash_from_double_hyphen {
+            return None;
+        }
+
+        let revert_for_cli_flag =
+            last.em_dash_after_space_or_start && (ch.is_ascii_alphanumeric() || ch == '_');
+        let revert_for_arrow = ch == '>';
+        let revert_for_code_decrement = !last.em_dash_after_space_or_start
+            && matches!(ch, ';' | ')' | ']')
+            && self.token_before_last_is_ascii_ident();
+
+        if !(revert_for_cli_flag || revert_for_arrow || revert_for_code_decrement) {
+            return None;
+        }
+
+        let em_item = self.pop_history_item()?;
+        self.capitalize_next = em_item.prev_capitalize_next;
+        self.sentence_ended = em_item.prev_sentence_ended;
+        self.sentence_ended_ellipsis = em_item.prev_sentence_ended_ellipsis;
+        for _ in 0..2 {
+            self.push_history_char('-');
+            self.capitalize_next = false;
+            self.sentence_ended = false;
+            self.sentence_ended_ellipsis = false;
+        }
+
+        Some(TextReplacement {
+            backspaces: 1,
+            insert_text: "--".to_string(),
             suppress_current_key: false,
             turn_off_caps_lock: false,
             replay_key_codes: Vec::new(),
         })
     }
 
-    fn try_em_dash_before_letter(&mut self) -> Option<TextReplacement> {
-        let len = self.history.len();
-        if len < 3
-            || self.history[len - 1].ch != '-'
-            || self.history[len - 2].ch != '-'
-            || !self.history[len - 3].ch.is_alphabetic()
+    fn token_before_last_is_ascii_ident(&self) -> bool {
+        if self.history.len() <= 1 {
+            return false;
+        }
+        let mut saw_char = false;
+        for item in self
+            .history
+            .iter()
+            .rev()
+            .skip(1)
+            .take_while(|it| !it.ch.is_whitespace() && !matches!(it.ch, '(' | '[' | '{'))
         {
-            return None;
+            if !(item.ch.is_ascii_alphanumeric() || item.ch == '_') {
+                return false;
+            }
+            saw_char = true;
         }
-
-        let token = self.current_raw_token();
-        if looks_like_url_or_code_token(&token) || token.chars().any(|c| c.is_ascii_digit()) {
-            return None;
-        }
-
-        let _d2 = self.pop_history_item()?;
-        let d1 = self.pop_history_item()?;
-        self.push_history_full(HistoryItem {
-            ch: '—',
-            raw_code: 0,
-            caps_lock_on: false,
-            shift_held: false,
-            prev_capitalize_next: d1.prev_capitalize_next,
-            prev_sentence_ended: d1.prev_sentence_ended,
-            prev_sentence_ended_ellipsis: d1.prev_sentence_ended_ellipsis,
-            quote_pushed: None,
-            quote_popped: None,
-            is_closing_quote: false,
-        });
-
-        Some(TextReplacement {
-            backspaces: 2,
-            insert_text: "—".to_string(),
-            suppress_current_key: false,
-            turn_off_caps_lock: false,
-            replay_key_codes: Vec::new(),
-        })
+        saw_char
     }
 
     fn try_fix_accidental_caps_on_char(
@@ -1078,30 +1156,27 @@ impl AutoCapsEngine {
             let new_ch = mapped.chars().next().unwrap_or(it.ch);
             insert_text.push_str(&mapped);
             replay_key_codes.push(it.raw_code);
-            self.push_history_full(HistoryItem {
-                ch: new_ch,
-                raw_code: it.raw_code,
-                caps_lock_on: false,
-                shift_held: idx == 0,
-                prev_capitalize_next: if idx == 0 {
+            self.push_history_full(HistoryItem::simple(
+                new_ch,
+                it.raw_code,
+                false,
+                idx == 0,
+                if idx == 0 {
                     first_state.prev_capitalize_next
                 } else {
                     false
                 },
-                prev_sentence_ended: if idx == 0 {
+                if idx == 0 {
                     first_state.prev_sentence_ended
                 } else {
                     false
                 },
-                prev_sentence_ended_ellipsis: if idx == 0 {
+                if idx == 0 {
                     first_state.prev_sentence_ended_ellipsis
                 } else {
                     false
                 },
-                quote_pushed: None,
-                quote_popped: None,
-                is_closing_quote: false,
-            });
+            ));
         }
 
         if let Some((ch, raw_code)) = incoming {
@@ -1109,18 +1184,15 @@ impl AutoCapsEngine {
             let new_ch = mapped.chars().next().unwrap_or(ch);
             insert_text.push_str(&mapped);
             replay_key_codes.push(raw_code);
-            self.push_history_full(HistoryItem {
-                ch: new_ch,
+            self.push_history_full(HistoryItem::simple(
+                new_ch,
                 raw_code,
-                caps_lock_on: false,
-                shift_held: false,
-                prev_capitalize_next: false,
-                prev_sentence_ended: false,
-                prev_sentence_ended_ellipsis: false,
-                quote_pushed: None,
-                quote_popped: None,
-                is_closing_quote: false,
-            });
+                false,
+                false,
+                false,
+                false,
+                false,
+            ));
         }
 
         self.capitalize_next = false;
@@ -1760,25 +1832,64 @@ mod tests {
         cfg.smart_input.em_dash = true;
 
         let mut engine = AutoCapsEngine::new(EngineSettings::from(&cfg));
-        assert_eq!(
-            simulate_text(&mut engine, "привет -- мир! а слово--слово?"),
-            "Привет — мир! А слово—слово?"
-        );
+        // 1. `--` at the very start of an empty field (both immediately and with Unknown origin)
+        assert_eq!(simulate_text(&mut engine, "--"), "—");
+        engine.reset_unknown();
+        assert_eq!(simulate_text(&mut engine, "--"), "—");
 
-        // Dialogue start dash keeps capitalization after space
+        // 2. Dialogue start dash keeps capitalization after space
         engine.reset_confirmed_start(true);
         assert_eq!(simulate_text(&mut engine, "-- привет!"), "— Привет!");
 
-        // CLI arguments must stay intact
+        // 3. `привет -- пока` and `слово--слово` on Russian & English layouts
+        engine.reset_confirmed_start(true);
+        engine.set_input_layout(InputLayout::Ru);
+        assert_eq!(simulate_text(&mut engine, "привет -- пока"), "Привет — пока");
+
+        engine.reset_confirmed_start(true);
+        engine.set_input_layout(InputLayout::Ru);
+        assert_eq!(simulate_text(&mut engine, "слово--слово"), "Слово—слово");
+
+        engine.reset_confirmed_start(true);
+        engine.set_input_layout(InputLayout::En);
+        assert_eq!(
+            simulate_text(&mut engine, "hello -- world! word--word?"),
+            "Hello — world! Word—word?"
+        );
+
+        // 4. Backspace deletes em-dash as a single character
+        engine.reset_confirmed_start(true);
+        assert_eq!(simulate_text(&mut engine, "а --\x08!"), "А !");
+
+        // 5. CLI arguments must stay intact (including at start of field)
+        engine.reset_confirmed_start(false);
+        assert_eq!(simulate_text(&mut engine, "--help"), "--help");
         engine.reset_confirmed_start(false);
         assert_eq!(
             simulate_text(&mut engine, "git commit --amend --no-edit"),
             "git commit --amend --no-edit"
         );
+        engine.reset_confirmed_start(false);
+        assert_eq!(
+            simulate_text(&mut engine, "./app --port=8080"),
+            "./app --port=8080"
+        );
 
-        // Horizontal rule & HTML comment & URL must stay intact
+        // 6. Code, horizontal rules, HTML comments, arrows, numbers, and URLs stay intact
         engine.reset_confirmed_start(false);
         assert_eq!(simulate_text(&mut engine, "--- "), "--- ");
+        engine.reset_confirmed_start(false);
+        assert_eq!(simulate_text(&mut engine, "---- "), "---- ");
+        engine.reset_confirmed_start(false);
+        assert_eq!(simulate_text(&mut engine, "i--;"), "i--;");
+        engine.reset_confirmed_start(false);
+        assert_eq!(simulate_text(&mut engine, "for (i--)"), "for (i--)");
+        engine.reset_confirmed_start(false);
+        assert_eq!(simulate_text(&mut engine, "a-->b"), "a-->b");
+        engine.reset_confirmed_start(false);
+        assert_eq!(simulate_text(&mut engine, "<!-- hi -->"), "<!-- hi -->");
+        engine.reset_confirmed_start(false);
+        assert_eq!(simulate_text(&mut engine, "10--20"), "10--20");
         engine.reset_confirmed_start(false);
         assert_eq!(
             simulate_text(&mut engine, "https://example.com/a--b"),

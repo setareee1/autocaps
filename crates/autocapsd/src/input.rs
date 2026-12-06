@@ -710,21 +710,20 @@ impl InputRuntime {
         // Temporarily release any held Shift on uinput so the Wayland client / BackSpace
         // never receives Shift+Unicode or Shift+BackSpace.
         let shifted_state = self.release_phys_shifts_on_virtual();
-        let tap_space = !rep.suppress_current_key && key == KeyCode::KEY_SPACE;
         let vk_ok = self
             .wayland_vk
-            .emit_backspaces_and_text(rep.backspaces, &rep.insert_text, tap_space);
+            .emit_backspaces_and_text(rep.backspaces, &rep.insert_text, false);
 
         if crate::is_diag_enabled() {
             info!(
-                "DIAG backend=zwp_virtual_keyboard_v1 ok={} backspaces={} tap_space={} suppress={}",
-                vk_ok, rep.backspaces, tap_space, rep.suppress_current_key
+                "DIAG backend=zwp_virtual_keyboard_v1 ok={} backspaces={} suppress={}",
+                vk_ok, rep.backspaces, rep.suppress_current_key
             );
         }
 
         if vk_ok {
             self.restore_phys_shifts_on_virtual(shifted_state);
-            if rep.suppress_current_key || tap_space {
+            if rep.suppress_current_key {
                 self.suppressed_keys.insert(key.code());
             } else {
                 self.virtual_out.emit_key(key, value);

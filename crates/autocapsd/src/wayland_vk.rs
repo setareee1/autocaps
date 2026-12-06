@@ -12,20 +12,20 @@ use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{
 const EVDEV_BACKSPACE: u32 = 14;
 const EVDEV_RETURN: u32 = 28;
 const EVDEV_SPACE: u32 = 57;
-// Use F13..F24 keycode range (183..=194) to avoid media/power evdev codes (200+ = PLAYCD/SUSPEND).
-const STATIC_GLYPH_BASE_EVDEV: u32 = 183;
-
-const STATIC_GLYPHS: &[(char, &str)] = &[
-    ('«', "guillemotleft"),
-    ('»', "guillemotright"),
-    ('“', "leftdoublequotemark"),
-    ('”', "rightdoublequotemark"),
-    ('„', "doublelowquotemark"),
-    ('‘', "leftsinglequotemark"),
-    ('’', "rightsinglequotemark"),
-    ('—', "emdash"),
-    ('…', "ellipsis"),
+// Map custom glyphs to safe F13..F24 keycodes, skipping 190 (KEY_F20 = XF86AudioMicMute).
+const STATIC_GLYPHS: &[(u32, char, &str)] = &[
+    (183, '«', "guillemotleft"),
+    (184, '»', "guillemotright"),
+    (185, '“', "leftdoublequotemark"),
+    (186, '”', "rightdoublequotemark"),
+    (187, '„', "doublelowquotemark"),
+    (188, '‘', "leftsinglequotemark"),
+    (189, '’', "rightsinglequotemark"),
+    (192, '—', "emdash"),
+    (191, '…', "ellipsis"),
+    (193, '-', "minus"),
 ];
+const DYNAMIC_GLYPH_BASE_EVDEV: u32 = 183;
 
 #[derive(Default)]
 struct VkState {
@@ -190,7 +190,7 @@ impl WaylandVirtualKeyboard {
                     tap_vk_key(
                         &ctx.vkbd,
                         &mut ctx.time_counter,
-                        STATIC_GLYPH_BASE_EVDEV + idx as u32,
+                        DYNAMIC_GLYPH_BASE_EVDEV + idx as u32,
                     );
                 }
             }
@@ -260,8 +260,8 @@ fn static_evdev_for_char(ch: char) -> Option<u32> {
         '\n' => Some(EVDEV_RETURN),
         _ => STATIC_GLYPHS
             .iter()
-            .position(|(c, _)| *c == ch)
-            .map(|idx| STATIC_GLYPH_BASE_EVDEV + idx as u32),
+            .find(|(_, c, _)| *c == ch)
+            .map(|(ev, _, _)| *ev),
     }
 }
 
@@ -316,8 +316,8 @@ fn collect_unique_chars(text: &str) -> Vec<char> {
 
 pub fn build_static_keymap() -> String {
     let mut mappings = Vec::with_capacity(STATIC_GLYPHS.len());
-    for (idx, (_, sym_name)) in STATIC_GLYPHS.iter().enumerate() {
-        mappings.push((STATIC_GLYPH_BASE_EVDEV + idx as u32, (*sym_name).to_string()));
+    for &(ev_code, _, sym_name) in STATIC_GLYPHS {
+        mappings.push((ev_code, sym_name.to_string()));
     }
     render_xkb_keymap(&mappings)
 }
@@ -326,7 +326,7 @@ fn build_dynamic_keymap(chars: &[char]) -> String {
     let mut mappings = Vec::with_capacity(chars.len());
     for (idx, &ch) in chars.iter().enumerate() {
         let sym = format!("U{:04X}", ch as u32);
-        mappings.push((STATIC_GLYPH_BASE_EVDEV + idx as u32, sym));
+        mappings.push((DYNAMIC_GLYPH_BASE_EVDEV + idx as u32, sym));
     }
     render_xkb_keymap(&mappings)
 }
@@ -391,12 +391,12 @@ mod tests {
         )
         .expect("static VK XKB keymap must compile");
 
-        for (idx, (expected_char, _)) in STATIC_GLYPHS.iter().enumerate() {
-            let xkb_code: xkb::Keycode = (STATIC_GLYPH_BASE_EVDEV + idx as u32 + 8).into();
+        for &(ev_code, expected_char, _) in STATIC_GLYPHS {
+            let xkb_code: xkb::Keycode = (ev_code + 8).into();
             let syms = keymap.key_get_syms_by_level(xkb_code, 0, 0);
             assert_eq!(syms.len(), 1);
             let cp = xkb::keysym_to_utf32(syms[0]);
-            assert_eq!(char::from_u32(cp), Some(*expected_char));
+            assert_eq!(char::from_u32(cp), Some(expected_char));
         }
 
         let bksp_syms = keymap.key_get_syms_by_level(22u32.into(), 0, 0);
