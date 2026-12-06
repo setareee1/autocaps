@@ -4,6 +4,11 @@ use tracing::{debug, warn};
 use xkbcommon::xkb;
 
 const EVDEV_TO_XKB_OFFSET: u16 = 8;
+/// XKB fake virtual keycode `<LVL5>` (`XKB 203` -> evdev `195` = `ISO_Level5_Shift`, `Mod3`).
+/// Unused by physical keys, window-manager hotkeys, or menu-bar accelerators.
+const EVDEV_LEVEL5_SHIFT_KEYCODE: KeyCode = KeyCode(195);
+/// XKB fake virtual keycode `<LVL3>` (`XKB 92` -> evdev `84` = `ISO_Level3_Shift`, `Mod5`).
+const EVDEV_LEVEL3_SHIFT_KEYCODE: KeyCode = KeyCode(84);
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RmlvoConfig {
@@ -19,17 +24,20 @@ pub struct XkbMapper {
     keymap: xkb::Keymap,
     rmlvo: RmlvoConfig,
     active_layout: u32,
+    sync_modifier_keycode: KeyCode,
 }
 
 impl XkbMapper {
     pub fn new(rmlvo: RmlvoConfig) -> anyhow::Result<Self> {
         let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
         let keymap = compile_keymap(&context, &rmlvo)?;
+        let sync_modifier_keycode = find_sync_modifier_keycode(&keymap);
         Ok(Self {
             _context: context,
             keymap,
             rmlvo,
             active_layout: 0,
+            sync_modifier_keycode,
         })
     }
 
@@ -39,6 +47,7 @@ impl XkbMapper {
         }
         match compile_keymap(&self._context, &rmlvo) {
             Ok(km) => {
+                self.sync_modifier_keycode = find_sync_modifier_keycode(&km);
                 self.keymap = km;
                 self.rmlvo = rmlvo;
                 let num = self.keymap.num_layouts();
@@ -80,6 +89,12 @@ impl XkbMapper {
 
     pub fn active_layout_index(&self) -> u32 {
         self.active_layout
+    }
+
+    /// Returns a neutral evdev modifier keycode that toggles a depressed modifier bit
+    /// in the active XKB keymap without altering locked modifiers or active layout group.
+    pub fn sync_modifier_keycode(&self) -> KeyCode {
+        self.sync_modifier_keycode
     }
 
     pub fn active_layout_name(&self) -> String {
@@ -222,6 +237,51 @@ fn compile_keymap(context: &xkb::Context, rmlvo: &RmlvoConfig) -> anyhow::Result
         xkb::COMPILE_NO_FLAGS,
     )
     .ok_or_else(|| anyhow::anyhow!("failed to compile fallback XKB keymap"))
+}
+
+fn is_clean_sync_modifier_keycode(keymap: &xkb::Keymap, kc: KeyCode) -> bool {
+    let xkb_kc: xkb::Keycode = (kc.code() + EVDEV_TO_XKB_OFFSET).into();
+    let num_groups = keymap.num_layouts().max(1);
+    for grp in 0..num_groups {
+        let mut state = xkb::State::new(keymap);
+        state.update_mask(0, 0, 0, 0, 0, grp);
+
+        state.update_key(xkb_kc, xkb::KeyDirection::Down);
+        let dep1 = state.serialize_mods(xkb::STATE_MODS_DEPRESSED);
+        let lat1 = state.serialize_mods(xkb::STATE_MODS_LATCHED);
+        let lock1 = state.serialize_mods(xkb::STATE_MODS_LOCKED);
+        let grp1 = state.serialize_layout(xkb::STATE_LAYOUT_EFFECTIVE);
+
+        if dep1 == 0 || lat1 != 0 || lock1 != 0 || grp1 != grp {
+            return false;
+        }
+
+        state.update_key(xkb_kc, xkb::KeyDirection::Up);
+        let dep2 = state.serialize_mods(xkb::STATE_MODS_DEPRESSED);
+        let lat2 = state.serialize_mods(xkb::STATE_MODS_LATCHED);
+        let lock2 = state.serialize_mods(xkb::STATE_MODS_LOCKED);
+        let grp2 = state.serialize_layout(xkb::STATE_LAYOUT_EFFECTIVE);
+
+        if dep2 != 0 || lat2 != 0 || lock2 != 0 || grp2 != grp {
+            return false;
+        }
+    }
+    true
+}
+
+fn find_sync_modifier_keycode(keymap: &xkb::Keymap) -> KeyCode {
+    let candidates = [
+        EVDEV_LEVEL5_SHIFT_KEYCODE,
+        EVDEV_LEVEL3_SHIFT_KEYCODE,
+        KeyCode::KEY_RIGHTCTRL,
+        KeyCode::KEY_LEFTSHIFT,
+    ];
+    for kc in candidates {
+        if is_clean_sync_modifier_keycode(keymap, kc) {
+            return kc;
+        }
+    }
+    EVDEV_LEVEL5_SHIFT_KEYCODE
 }
 
 pub fn is_modifier_key(key: KeyCode) -> bool {
@@ -369,5 +429,70 @@ mod tests {
         } else {
             panic!("expected Char for RU quote");
         }
+    }
+
+    #[test]
+    fn xkb_finds_clean_sync_modifier_without_changing_layout_or_locks() {
+        for (layout, opts) in [
+            ("us,ru", ""),
+            ("us,ru", "grp:alt_shift_toggle"),
+            ("us,ru", "grp:caps_toggle"),
+            ("us,ru", "grp:shifts_toggle"),
+            ("ru,us", "lv3:ralt_switch"),
+            ("us,de,ru", "caps:ctrl_modifier"),
+        ] {
+            let mapper = XkbMapper::new(RmlvoConfig {
+                rules: String::new(),
+                model: "pc105".into(),
+                layout: layout.into(),
+                variant: String::new(),
+                options: opts.into(),
+            })
+            .expect("keymap compiles");
+
+            let kc = mapper.sync_modifier_keycode();
+            assert_eq!(
+                kc, EVDEV_LEVEL5_SHIFT_KEYCODE,
+                "expected neutral LVL5 modifier keycode for layout='{layout}', options='{opts}'"
+            );
+            assert!(is_clean_sync_modifier_keycode(&mapper.keymap, kc));
+        }
+    }
+
+    #[test]
+    fn xkb_preserves_russian_layout_state_through_sync_modifier_tap() {
+        let mut mapper = XkbMapper::new(RmlvoConfig {
+            rules: String::new(),
+            model: "pc105".into(),
+            layout: "us,ru".into(),
+            variant: String::new(),
+            options: "grp:alt_shift_toggle".into(),
+        })
+        .expect("keymap compiles");
+        mapper.set_layout_index(1);
+
+        let lock_idx = mapper.keymap.mod_get_index(xkb::MOD_NAME_CAPS);
+        let lock_mask = 1u32 << lock_idx;
+
+        let mut state = xkb::State::new(&mapper.keymap);
+        state.update_mask(0, 0, lock_mask, 0, 0, 1);
+
+        let sync_xkb: xkb::Keycode = (mapper.sync_modifier_keycode().code() + EVDEV_TO_XKB_OFFSET).into();
+        state.update_key(sync_xkb, xkb::KeyDirection::Down);
+        assert_ne!(state.serialize_mods(xkb::STATE_MODS_DEPRESSED), 0);
+        assert_eq!(state.serialize_layout(xkb::STATE_LAYOUT_EFFECTIVE), 1);
+
+        state.update_key(sync_xkb, xkb::KeyDirection::Up);
+        assert_eq!(state.serialize_mods(xkb::STATE_MODS_DEPRESSED), 0);
+        assert_eq!(state.serialize_mods(xkb::STATE_MODS_LOCKED), lock_mask);
+        assert_eq!(state.serialize_layout(xkb::STATE_LAYOUT_EFFECTIVE), 1);
+
+        // KEY_G (evdev 34, XKB 42) must still produce Cyrillic 'П' / 'п' on layout 1
+        let g_xkb: xkb::Keycode = (KeyCode::KEY_G.code() + EVDEV_TO_XKB_OFFSET).into();
+        let ch = char::from_u32(state.key_get_utf32(g_xkb)).expect("valid char");
+        assert!(
+            ch == 'п' || ch == 'П',
+            "expected Russian 'п'/'П' after sync modifier tap, got {ch:?}"
+        );
     }
 }

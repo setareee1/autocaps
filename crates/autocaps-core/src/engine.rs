@@ -2053,4 +2053,64 @@ mod tests {
         assert_eq!(out2, "iOS");
         assert!(!caps2);
     }
+
+    #[test]
+    fn layout_switching_with_consecutive_typographic_insertions_works_end_to_end() {
+        let mut cfg = Config::default();
+        cfg.smart_input.typographic_quotes = true;
+        cfg.smart_input.em_dash = true;
+        cfg.smart_input.typographic_ellipsis = true;
+        cfg.smart_input.fix_accidental_caps_lock = true;
+
+        let mut eng = AutoCapsEngine::new(EngineSettings::from(&cfg));
+        let feed_seq = |eng: &mut AutoCapsEngine, seq: &str, buf: &mut String| {
+            for ch in seq.chars() {
+                let input = if ch == ' ' {
+                    KeyEventInput::Space {
+                        has_non_shift_mods: false,
+                    }
+                } else {
+                    KeyEventInput::Char {
+                        unshifted_char: ch.to_lowercase().next(),
+                        effective_char: Some(ch),
+                        can_auto_capitalize: ch.is_alphabetic(),
+                        shift_held: ch == '"' || ch.is_uppercase(),
+                        caps_lock: false,
+                        has_non_shift_mods: false,
+                    }
+                };
+                let dec = eng.process_key(input);
+                if let Some(rep) = dec.replacement {
+                    for _ in 0..rep.backspaces {
+                        buf.pop();
+                    }
+                    buf.push_str(&rep.insert_text);
+                    if !rep.suppress_current_key {
+                        buf.push(ch);
+                    }
+                } else if dec.inject_shift && ch.is_lowercase() {
+                    buf.extend(ch.to_uppercase());
+                } else {
+                    buf.push(ch);
+                }
+            }
+        };
+
+        let mut buf = String::new();
+
+        // 1. Russian layout: `"привет" -- пока.`
+        eng.set_input_layout(InputLayout::Ru);
+        feed_seq(&mut eng, "\"привет\" -- пока.", &mut buf);
+        assert_eq!(buf, "«Привет» — пока.");
+
+        // 2. Switch to English layout and type consecutive typographic symbols
+        eng.set_input_layout(InputLayout::En);
+        feed_seq(&mut eng, " \"hi\" -- ok...", &mut buf);
+        assert_eq!(buf, "«Привет» — пока. “Hi” — ok…");
+
+        // 3. Switch back to Russian layout cleanly
+        eng.set_input_layout(InputLayout::Ru);
+        feed_seq(&mut eng, " да -- нет.", &mut buf);
+        assert_eq!(buf, "«Привет» — пока. “Hi” — ok… да — нет.");
+    }
 }
