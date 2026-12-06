@@ -1,10 +1,12 @@
 #include "ConfigManager.hpp"
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QProcess>
 #include <QSaveFile>
+#include <QSettings>
 #include <QStandardPaths>
 #include <QTextStream>
 
@@ -111,15 +113,26 @@ QString GuiConfig::hyprlandBindLine() const {
 }
 
 QString ConfigManager::configPath() {
+#ifdef Q_OS_WIN
+    QString base = qEnvironmentVariable("APPDATA").trimmed();
+    if (base.isEmpty()) {
+        base = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
+    }
+    return QDir::cleanPath(base + "/autocaps/config.toml");
+#else
     QString base = qEnvironmentVariable("XDG_CONFIG_HOME").trimmed();
     if (base.isEmpty()) {
         base = QDir::homePath() + "/.config";
     }
     return base + "/autocaps/config.toml";
+#endif
 }
 
 GuiConfig ConfigManager::defaultConfig() {
     GuiConfig cfg;
+#ifdef Q_OS_WIN
+    cfg.modifiers = "CTRL ALT";
+#endif
     cfg.classes = {
         "kitty",
         "Alacritty",
@@ -128,6 +141,11 @@ GuiConfig ConfigManager::defaultConfig() {
         "com.mitchellh.ghostty",
         "konsole",
         "xterm",
+        "WindowsTerminal.exe",
+        "OpenConsole.exe",
+        "cmd.exe",
+        "powershell.exe",
+        "pwsh.exe",
         "code",
         "code-oss",
         "VSCodium",
@@ -137,13 +155,22 @@ GuiConfig ConfigManager::defaultConfig() {
         "jetbrains-clion",
         "jetbrains-pycharm",
         "jetbrains-rustrover",
+        "idea64.exe",
+        "clion64.exe",
+        "pycharm64.exe",
+        "rustrover64.exe",
+        "devenv.exe",
         "org.keepassxc.KeePassXC",
+        "keepassxc",
+        "KeePass.exe",
         "Bitwarden",
         "1Password",
         "hyprpolkitagent",
         "polkit-kde-authentication-agent-1",
         "gcr-prompter",
         "pinentry",
+        "consent.exe",
+        "CredentialUIBroker.exe",
         "gamescope",
         "steam_app_*",
         "lutris",
@@ -296,14 +323,34 @@ bool ConfigManager::save(const GuiConfig& cfg) {
 }
 
 bool ConfigManager::isAutostartEnabled() {
+#ifdef Q_OS_WIN
+    QSettings reg("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+                  QSettings::NativeFormat);
+    return reg.contains("AutoCaps") && !reg.value("AutoCaps").toString().trimmed().isEmpty();
+#else
     QProcess proc;
     proc.start("systemctl", {"--user", "is-enabled", "autocaps.service"});
     proc.waitForFinished(1500);
     const QString out = QString::fromUtf8(proc.readAllStandardOutput()).trimmed();
     return proc.exitCode() == 0 && (out == "enabled" || out == "enabled-runtime");
+#endif
 }
 
 bool ConfigManager::setAutostartEnabled(bool enabled) {
+#ifdef Q_OS_WIN
+    QSettings reg("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+                  QSettings::NativeFormat);
+    if (enabled) {
+        const QString sibling = QDir::toNativeSeparators(
+            QCoreApplication::applicationDirPath() + "/autocapsd.exe");
+        const QString target = QFileInfo::exists(sibling) ? sibling : QStringLiteral("autocapsd.exe");
+        reg.setValue("AutoCaps", QString("\"%1\"").arg(target));
+    } else {
+        reg.remove("AutoCaps");
+    }
+    reg.sync();
+    return reg.status() == QSettings::NoError;
+#else
     QProcess proc;
     if (enabled) {
         proc.start("systemctl", {"--user", "enable", "--now", "autocaps.service"});
@@ -312,6 +359,7 @@ bool ConfigManager::setAutostartEnabled(bool enabled) {
     }
     proc.waitForFinished(3000);
     return proc.exitCode() == 0;
+#endif
 }
 
 bool ConfigManager::saveHyprlandBindSnippet(const GuiConfig& cfg, bool* alreadySourcedOut) {

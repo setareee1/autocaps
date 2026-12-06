@@ -1,24 +1,44 @@
 #include "DbusClient.hpp"
 
 #include <QCoreApplication>
-#include <QDBusConnection>
-#include <QDBusInterface>
-#include <QDBusReply>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
 
+#ifdef Q_OS_WIN
+#include <QLocalSocket>
+#include <QTimer>
+#else
+#include <QDBusConnection>
+#include <QDBusInterface>
+#include <QDBusReply>
+#endif
+
 namespace autocaps {
 
 namespace {
+#ifdef Q_OS_WIN
+constexpr const char* kPipeName = "autocaps-daemon";
+#else
 constexpr const char* kService = "org.autocaps.Daemon";
 constexpr const char* kPath = "/org/autocaps/Daemon";
 constexpr const char* kInterface = "org.autocaps.Daemon";
+#endif
 }  // namespace
 
 DbusClient::DbusClient(QObject* parent) : QObject(parent) {
+#ifdef Q_OS_WIN
+    m_subSocket = new QLocalSocket(this);
+    connect(m_subSocket, &QLocalSocket::readyRead, this, &DbusClient::onPipeReadyRead);
+    connect(m_subSocket, &QLocalSocket::disconnected, this, &DbusClient::onPipeDisconnected);
+    connect(m_subSocket, &QLocalSocket::connected, this, [this]() {
+        m_subSocket->write("{\"cmd\":\"Subscribe\"}\n");
+        m_subSocket->flush();
+    });
+    connectPipeSubscription();
+#else
     auto bus = QDBusConnection::sessionBus();
     bus.connect(
         kService,
@@ -35,9 +55,88 @@ DbusClient::DbusClient(QObject* parent) : QObject(parent) {
         "NameOwnerChanged",
         this,
         SLOT(onNameOwnerChanged(QString, QString, QString)));
+#endif
 }
 
+void DbusClient::connectPipeSubscription() {
+#ifdef Q_OS_WIN
+    if (m_subSocket && m_subSocket->state() == QLocalSocket::UnconnectedState) {
+        m_subSocket->connectToServer(kPipeName);
+        if (!m_subSocket->waitForConnected(150)) {
+            QTimer::singleShot(1500, this, &DbusClient::connectPipeSubscription);
+        }
+    }
+#endif
+}
+
+void DbusClient::onPipeReadyRead() {
+#ifdef Q_OS_WIN
+    if (!m_subSocket) return;
+    m_pipeBuffer.append(m_subSocket->readAll());
+    while (true) {
+        int nl = m_pipeBuffer.indexOf('\n');
+        if (nl < 0) break;
+        const QByteArray line = m_pipeBuffer.left(nl).trimmed();
+        m_pipeBuffer.remove(0, nl + 1);
+        if (line.isEmpty()) continue;
+
+        QJsonParseError err;
+        QJsonDocument doc = QJsonDocument::fromJson(line, &err);
+        if (err.error == QJsonParseError::NoError && doc.isObject()) {
+            const QJsonObject obj = doc.object();
+            if (obj.value("status").isObject()) {
+                emit statusUpdated(parseStatusObject(obj.value("status").toObject()));
+            }
+        }
+    }
+#endif
+}
+
+void DbusClient::onPipeDisconnected() {
+#ifdef Q_OS_WIN
+    m_pipeBuffer.clear();
+    emit statusUpdated(DaemonStatusDto{});
+    QTimer::singleShot(1500, this, &DbusClient::connectPipeSubscription);
+#endif
+}
+
+#ifdef Q_OS_WIN
+void DbusClient::sendPipeCommand(const QString& cmd) {
+    QLocalSocket sock;
+    sock.connectToServer(kPipeName);
+    if (!sock.waitForConnected(250)) {
+        return;
+    }
+    const QByteArray payload = QString("{\"cmd\":\"%1\"}\n").arg(cmd).toUtf8();
+    sock.write(payload);
+    sock.flush();
+    sock.waitForReadyRead(250);
+}
+#endif
+
 DaemonStatusDto DbusClient::fetchStatus() {
+#ifdef Q_OS_WIN
+    QLocalSocket sock;
+    sock.connectToServer(kPipeName);
+    if (!sock.waitForConnected(250)) {
+        return DaemonStatusDto{};
+    }
+    sock.write("{\"cmd\":\"GetStatus\"}\n");
+    sock.flush();
+    if (!sock.waitForReadyRead(300)) {
+        return DaemonStatusDto{};
+    }
+    const QByteArray line = sock.readLine().trimmed();
+    QJsonParseError err;
+    QJsonDocument doc = QJsonDocument::fromJson(line, &err);
+    if (err.error == QJsonParseError::NoError && doc.isObject()) {
+        const QJsonObject obj = doc.object();
+        if (obj.value("status").isObject()) {
+            return parseStatusObject(obj.value("status").toObject());
+        }
+    }
+    return DaemonStatusDto{};
+#else
     QDBusInterface iface(kService, kPath, kInterface, QDBusConnection::sessionBus());
     if (!iface.isValid()) {
         return DaemonStatusDto{};
@@ -47,47 +146,82 @@ DaemonStatusDto DbusClient::fetchStatus() {
         return DaemonStatusDto{};
     }
     return parseStatusJson(reply.value());
+#endif
 }
 
 void DbusClient::reloadConfig() {
+#ifdef Q_OS_WIN
+    sendPipeCommand("ReloadConfig");
+#else
     QDBusInterface iface(kService, kPath, kInterface, QDBusConnection::sessionBus());
     if (iface.isValid()) {
         iface.asyncCall("ReloadConfig");
     }
+#endif
 }
 
 void DbusClient::restartDaemon() {
+#ifdef Q_OS_WIN
+    QLocalSocket sock;
+    sock.connectToServer(kPipeName);
+    if (sock.waitForConnected(250)) {
+        sock.write("{\"cmd\":\"RestartDaemon\"}\n");
+        sock.flush();
+        sock.waitForReadyRead(250);
+    } else {
+        startDaemon();
+    }
+#else
     QDBusInterface iface(kService, kPath, kInterface, QDBusConnection::sessionBus());
     if (iface.isValid()) {
         iface.asyncCall("RestartDaemon");
     } else {
         startDaemon();
     }
+#endif
 }
 
 void DbusClient::emergencyUngrab() {
+#ifdef Q_OS_WIN
+    sendPipeCommand("EmergencyUngrab");
+#else
     QDBusInterface iface(kService, kPath, kInterface, QDBusConnection::sessionBus());
     if (iface.isValid()) {
         iface.asyncCall("EmergencyUngrab");
     }
+#endif
 }
 
 void DbusClient::resumeGrab() {
+#ifdef Q_OS_WIN
+    sendPipeCommand("ResumeGrab");
+#else
     QDBusInterface iface(kService, kPath, kInterface, QDBusConnection::sessionBus());
     if (iface.isValid()) {
         iface.asyncCall("ResumeGrab");
     }
+#endif
 }
 
 void DbusClient::toggleCurrentAppExclusion() {
+#ifdef Q_OS_WIN
+    sendPipeCommand("ToggleCurrentAppExclusion");
+#else
     QDBusInterface iface(kService, kPath, kInterface, QDBusConnection::sessionBus());
     if (iface.isValid()) {
         iface.asyncCall("ToggleCurrentAppExclusion");
     }
+#endif
 }
 
 void DbusClient::startDaemon() {
-    // Try systemd --user first if unit is installed, otherwise launch autocapsd directly.
+#ifdef Q_OS_WIN
+    const QString sibling = QCoreApplication::applicationDirPath() + "/autocapsd.exe";
+    const QString bin = QFileInfo::exists(sibling) ? sibling : QStringLiteral("autocapsd.exe");
+    if (QProcess::startDetached(bin, {})) {
+        QTimer::singleShot(400, this, &DbusClient::connectPipeSubscription);
+    }
+#else
     QProcess proc;
     proc.start("systemctl", {"--user", "start", "autocaps.service"});
     if (proc.waitForFinished(1500) && proc.exitCode() == 0) {
@@ -97,6 +231,7 @@ void DbusClient::startDaemon() {
     const QString sibling = QCoreApplication::applicationDirPath() + "/autocapsd";
     const QString bin = QFileInfo::exists(sibling) ? sibling : QStringLiteral("autocapsd");
     QProcess::startDetached(bin, {});
+#endif
 }
 
 void DbusClient::onStatusChangedSignal(const QString& json) {
@@ -104,6 +239,10 @@ void DbusClient::onStatusChangedSignal(const QString& json) {
 }
 
 void DbusClient::onNameOwnerChanged(const QString& name, const QString&, const QString& newOwner) {
+#ifdef Q_OS_WIN
+    Q_UNUSED(name);
+    Q_UNUSED(newOwner);
+#else
     if (name != kService) {
         return;
     }
@@ -112,16 +251,20 @@ void DbusClient::onNameOwnerChanged(const QString& name, const QString&, const Q
     } else {
         emit statusUpdated(fetchStatus());
     }
+#endif
 }
 
 DaemonStatusDto DbusClient::parseStatusJson(const QString& json) {
-    DaemonStatusDto dto;
     QJsonParseError err;
     QJsonDocument doc = QJsonDocument::fromJson(json.toUtf8(), &err);
     if (err.error != QJsonParseError::NoError || !doc.isObject()) {
-        return dto;
+        return DaemonStatusDto{};
     }
-    const QJsonObject o = doc.object();
+    return parseStatusObject(doc.object());
+}
+
+DaemonStatusDto DbusClient::parseStatusObject(const QJsonObject& o) {
+    DaemonStatusDto dto;
     dto.running = o.value("running").toBool(false);
     dto.pid = static_cast<quint32>(o.value("pid").toInt(0));
     dto.version = o.value("version").toString();

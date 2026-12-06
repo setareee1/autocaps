@@ -105,8 +105,13 @@ pub struct HotkeyConfig {
 
 impl Default for HotkeyConfig {
     fn default() -> Self {
+        #[cfg(windows)]
+        let modifiers = "CTRL ALT".to_string();
+        #[cfg(not(windows))]
+        let modifiers = "SUPER SHIFT".to_string();
+
         Self {
-            modifiers: "SUPER SHIFT".to_string(),
+            modifiers,
             key: "C".to_string(),
             emergency_combo: "Ctrl+Alt+Shift+Escape".to_string(),
         }
@@ -152,6 +157,11 @@ pub fn default_excluded_classes() -> Vec<String> {
         "com.mitchellh.ghostty",
         "konsole",
         "xterm",
+        "WindowsTerminal.exe",
+        "OpenConsole.exe",
+        "cmd.exe",
+        "powershell.exe",
+        "pwsh.exe",
         // IDEs & Code editors
         "code",
         "code-oss",
@@ -162,15 +172,24 @@ pub fn default_excluded_classes() -> Vec<String> {
         "jetbrains-clion",
         "jetbrains-pycharm",
         "jetbrains-rustrover",
-        // Password managers & Polkit prompts
+        "idea64.exe",
+        "clion64.exe",
+        "pycharm64.exe",
+        "rustrover64.exe",
+        "devenv.exe",
+        // Password managers & auth prompts
         "org.keepassxc.KeePassXC",
+        "keepassxc",
+        "KeePass.exe",
         "Bitwarden",
         "1Password",
         "hyprpolkitagent",
         "polkit-kde-authentication-agent-1",
         "gcr-prompter",
         "pinentry",
-        // Games & Wine/Proton
+        "consent.exe",
+        "CredentialUIBroker.exe",
+        // Games & Launchers
         "gamescope",
         "steam_app_*",
         "lutris",
@@ -314,7 +333,7 @@ impl Config {
     }
 }
 
-/// Case-insensitive pattern matching supporting `*` wildcards.
+/// Case-insensitive pattern matching supporting `*` wildcards and optional `.exe` suffix on Windows apps.
 pub fn matches_exclusion_pattern(pattern: &str, value: &str) -> bool {
     let p = pattern.trim().to_lowercase();
     let v = value.trim().to_lowercase();
@@ -322,7 +341,15 @@ pub fn matches_exclusion_pattern(pattern: &str, value: &str) -> bool {
         return false;
     }
     if !p.contains('*') {
-        return p == v;
+        if p == v {
+            return true;
+        }
+        if !p.ends_with(".exe") {
+            if let Some(stem) = v.strip_suffix(".exe") {
+                return p == stem;
+            }
+        }
+        return false;
     }
 
     let parts: Vec<&str> = p.split('*').collect();
@@ -356,6 +383,8 @@ mod tests {
     fn wildcard_matching_works() {
         assert!(matches_exclusion_pattern("kitty", "Kitty"));
         assert!(!matches_exclusion_pattern("kitty", "kitty-drop"));
+        assert!(matches_exclusion_pattern("code", "Code.exe"));
+        assert!(matches_exclusion_pattern("Code.exe", "code.exe"));
         assert!(matches_exclusion_pattern("steam_app_*", "steam_app_730"));
         assert!(matches_exclusion_pattern("*jetbrains*", "jetbrains-clion"));
         assert!(matches_exclusion_pattern("*.exe", "game.EXE"));

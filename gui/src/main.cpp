@@ -1,6 +1,7 @@
 #include "MainWindow.hpp"
 
 #include <QApplication>
+#include <QFileInfo>
 #include <QIcon>
 #include <QLocalServer>
 #include <QLocalSocket>
@@ -10,7 +11,17 @@ int main(int argc, char* argv[]) {
     app.setApplicationName("autocaps-gui");
     app.setApplicationDisplayName("AutoCaps");
     app.setDesktopFileName("autocaps");
-    app.setWindowIcon(QIcon::fromTheme("autocaps"));
+
+    QIcon appIcon = QIcon::fromTheme("autocaps");
+    if (appIcon.isNull()) {
+        const QString icoPath = QApplication::applicationDirPath() + "/autocaps.ico";
+        if (QFileInfo::exists(icoPath)) {
+            appIcon = QIcon(icoPath);
+        }
+    }
+    if (!appIcon.isNull()) {
+        app.setWindowIcon(appIcon);
+    }
 
     // Single-instance guard over local socket
     const QString serverName = QStringLiteral("autocaps-gui-instance");
