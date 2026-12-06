@@ -4,7 +4,7 @@ pkgver=0.1.0
 pkgrel=1
 pkgdesc="Smartphone-style auto-capitalization daemon and Qt6 settings GUI for Wayland/Hyprland"
 arch=('x86_64' 'aarch64')
-url="https://github.com/mivuuu/autocaps"
+url="https://github.com/setareee1/autocaps"
 license=('MIT')
 depends=(
     'dbus'

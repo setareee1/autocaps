@@ -1,6 +1,6 @@
 [Unit]
 Description=AutoCaps — Wayland/Hyprland Auto-Capitalization Daemon
-Documentation=https://github.com/mivuuu/autocaps
+Documentation=https://github.com/setareee1/autocaps
 PartOf=graphical-session.target
 After=graphical-session.target hyprland-session.target
 

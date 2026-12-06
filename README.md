@@ -4,8 +4,8 @@
 
 **Cross-platform smartphone-style auto-capitalization for Arch Linux (Wayland / Hyprland) and Windows 10 / 11**
 
-[![CI & Release](https://github.com/mivuuu/autocaps/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mivuuu/autocaps/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/mivuuu/autocaps?label=release)](https://github.com/mivuuu/autocaps/releases/latest)
+[![CI & Release](https://github.com/setareee1/autocaps/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/setareee1/autocaps/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/setareee1/autocaps?label=release)](https://github.com/setareee1/autocaps/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 ![Platforms](https://img.shields.io/badge/OS-Arch%20Linux%20%7C%20Windows%2010%2F11%20x64-blue)
 
@@ -28,14 +28,14 @@ hello world. how are you? ok!   →   Hello world. How are you? Ok!
 
 ### Download (v0.1.0)
 
-Ready-to-use binaries from the [latest GitHub Release](https://github.com/mivuuu/autocaps/releases/latest) (no Rust or Qt6 installation required):
+Ready-to-use binaries from the [latest GitHub Release](https://github.com/setareee1/autocaps/releases/latest) (no Rust or Qt6 installation required):
 
 | Platform | Artifact | Direct Download |
 |---|---|---|
-| **Windows 10 / 11 (x64)** | Installer (Inno Setup, no admin) | [AutoCaps-Setup-x64.exe](https://github.com/mivuuu/autocaps/releases/download/v0.1.0/AutoCaps-Setup-x64.exe) |
-| **Windows 10 / 11 (x64)** | Portable ZIP (with Qt6 DLLs) | [AutoCaps-Portable-x64.zip](https://github.com/mivuuu/autocaps/releases/download/v0.1.0/AutoCaps-Portable-x64.zip) |
-| **Arch Linux (x86_64)** | Pacman Package | [autocaps-0.1.0-1-x86_64.pkg.tar.zst](https://github.com/mivuuu/autocaps/releases/download/v0.1.0/autocaps-0.1.0-1-x86_64.pkg.tar.zst) |
-| **Checksums** | SHA-256 Verification | [SHA256SUMS.txt](https://github.com/mivuuu/autocaps/releases/download/v0.1.0/SHA256SUMS.txt) |
+| **Windows 10 / 11 (x64)** | Installer (Inno Setup, no admin) | [AutoCaps-Setup-x64.exe](https://github.com/setareee1/autocaps/releases/download/v0.1.0/AutoCaps-Setup-x64.exe) |
+| **Windows 10 / 11 (x64)** | Portable ZIP (with Qt6 DLLs) | [AutoCaps-Portable-x64.zip](https://github.com/setareee1/autocaps/releases/download/v0.1.0/AutoCaps-Portable-x64.zip) |
+| **Arch Linux (x86_64)** | Pacman Package | [autocaps-0.1.0-1-x86_64.pkg.tar.zst](https://github.com/setareee1/autocaps/releases/download/v0.1.0/autocaps-0.1.0-1-x86_64.pkg.tar.zst) |
+| **Checksums** | SHA-256 Verification | [SHA256SUMS.txt](https://github.com/setareee1/autocaps/releases/download/v0.1.0/SHA256SUMS.txt) |
 
 ### Features
 
@@ -62,7 +62,7 @@ Ready-to-use binaries from the [latest GitHub Release](https://github.com/mivuuu
 
 #### Windows 10 / 11 (x64)
 
-1. Download [AutoCaps-Setup-x64.exe](https://github.com/mivuuu/autocaps/releases/download/v0.1.0/AutoCaps-Setup-x64.exe) (or extract [AutoCaps-Portable-x64.zip](https://github.com/mivuuu/autocaps/releases/download/v0.1.0/AutoCaps-Portable-x64.zip)).
+1. Download [AutoCaps-Setup-x64.exe](https://github.com/setareee1/autocaps/releases/download/v0.1.0/AutoCaps-Setup-x64.exe) (or extract [AutoCaps-Portable-x64.zip](https://github.com/setareee1/autocaps/releases/download/v0.1.0/AutoCaps-Portable-x64.zip)).
 2. Run the installer — installs into `%LOCALAPPDATA%\Programs\AutoCaps` without Administrator rights, with optional Windows sign-in autostart and clean uninstallation.
 
 #### Arch Linux (Wayland / Hyprland)
@@ -75,7 +75,7 @@ systemctl --user enable --now autocaps.service
 
 **Option B — Build & install from source**:
 ```bash
-git clone https://github.com/mivuuu/autocaps.git
+git clone https://github.com/setareee1/autocaps.git
 cd autocaps
 ./scripts/install.sh
 systemctl --user enable --now autocaps.service
@@ -136,14 +136,14 @@ hello world. how are you? ok!   →   Hello world. How are you? Ok!
 
 ### Скачать (v0.1.0)
 
-Готовые сборки на странице [последнего релиза GitHub](https://github.com/mivuuu/autocaps/releases/latest) (устанавливать Rust и Qt6 не требуется):
+Готовые сборки на странице [последнего релиза GitHub](https://github.com/setareee1/autocaps/releases/latest) (устанавливать Rust и Qt6 не требуется):
 
 | Платформа | Артефакт | Прямая ссылка |
 |---|---|---|
-| **Windows 10 / 11 (x64)** | Установщик Inno Setup (без прав администратора) | [AutoCaps-Setup-x64.exe](https://github.com/mivuuu/autocaps/releases/download/v0.1.0/AutoCaps-Setup-x64.exe) |
-| **Windows 10 / 11 (x64)** | Портативный архив (с Qt6 DLL) | [AutoCaps-Portable-x64.zip](https://github.com/mivuuu/autocaps/releases/download/v0.1.0/AutoCaps-Portable-x64.zip) |
-| **Arch Linux (x86_64)** | Пакет Pacman | [autocaps-0.1.0-1-x86_64.pkg.tar.zst](https://github.com/mivuuu/autocaps/releases/download/v0.1.0/autocaps-0.1.0-1-x86_64.pkg.tar.zst) |
-| **Контрольные суммы** | Проверка SHA-256 | [SHA256SUMS.txt](https://github.com/mivuuu/autocaps/releases/download/v0.1.0/SHA256SUMS.txt) |
+| **Windows 10 / 11 (x64)** | Установщик Inno Setup (без прав администратора) | [AutoCaps-Setup-x64.exe](https://github.com/setareee1/autocaps/releases/download/v0.1.0/AutoCaps-Setup-x64.exe) |
+| **Windows 10 / 11 (x64)** | Портативный архив (с Qt6 DLL) | [AutoCaps-Portable-x64.zip](https://github.com/setareee1/autocaps/releases/download/v0.1.0/AutoCaps-Portable-x64.zip) |
+| **Arch Linux (x86_64)** | Пакет Pacman | [autocaps-0.1.0-1-x86_64.pkg.tar.zst](https://github.com/setareee1/autocaps/releases/download/v0.1.0/autocaps-0.1.0-1-x86_64.pkg.tar.zst) |
+| **Контрольные суммы** | Проверка SHA-256 | [SHA256SUMS.txt](https://github.com/setareee1/autocaps/releases/download/v0.1.0/SHA256SUMS.txt) |
 
 ### Возможности
 
@@ -170,7 +170,7 @@ hello world. how are you? ok!   →   Hello world. How are you? Ok!
 
 #### Windows 10 / 11 (x64)
 
-1. Скачайте [AutoCaps-Setup-x64.exe](https://github.com/mivuuu/autocaps/releases/download/v0.1.0/AutoCaps-Setup-x64.exe) (или распакуйте [AutoCaps-Portable-x64.zip](https://github.com/mivuuu/autocaps/releases/download/v0.1.0/AutoCaps-Portable-x64.zip)).
+1. Скачайте [AutoCaps-Setup-x64.exe](https://github.com/setareee1/autocaps/releases/download/v0.1.0/AutoCaps-Setup-x64.exe) (или распакуйте [AutoCaps-Portable-x64.zip](https://github.com/setareee1/autocaps/releases/download/v0.1.0/AutoCaps-Portable-x64.zip)).
 2. Запустите установщик — установка выполняется в `%LOCALAPPDATA%\Programs\AutoCaps` без прав администратора, с опциональным автозапуском и деинсталлятором.
 
 #### Arch Linux (Wayland / Hyprland)
@@ -183,7 +183,7 @@ systemctl --user enable --now autocaps.service
 
 **Вариант Б — сборка и установка из исходников**:
 ```bash
-git clone https://github.com/mivuuu/autocaps.git
+git clone https://github.com/setareee1/autocaps.git
 cd autocaps
 ./scripts/install.sh
 systemctl --user enable --now autocaps.service
