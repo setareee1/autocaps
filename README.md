@@ -8,7 +8,7 @@
 
 ## English
 
-Smartphone-style automatic text capitalization for **Arch Linux + Wayland + Hyprland + Waybar** with zero X11 dependencies.
+Cross-platform smartphone-style automatic text capitalization for **Linux (Arch / Wayland / Hyprland / Waybar)** and **Windows 10 / 11 (x64)**.
 
 Example:
 `привет! как дела? всё хорошо.` → `Привет! Как дела? Всё хорошо.`  
@@ -16,51 +16,52 @@ Example:
 
 ### Features
 
-- **Smart capitalization**:
+- **Shared Rust capitalization engine (`autocaps-core`)**:
   - Automatically capitalizes the start of a sentence and after `.`, `?`, `!` (including quotes and brackets such as `"hello!" next` or `«привет!» как дела?`).
-  - Optional capitalization after `Enter` and when switching window focus.
-  - Full **English and Russian** keyboard layout support via `libxkbcommon`, synchronized with Hyprland (`activelayout`, `j/devices`).
-  - Recognizes common abbreviations (`e.g.`, `i.e.`, `dr.`, `mr.`, `т.е.`, `т.д.`, `т.п.`, `г.`, `ул.` + custom user list), numbers/versions (`3.14`, `1.2.3`), URLs, and emails (`https://example.com/?q=1`, `user@example.com`).
-  - Proper handling of manual `Shift`, `Caps Lock`, `Backspace` undo, keyboard shortcuts (`Ctrl+...`, `Alt+...`, `Super+...`), and navigation keys.
-- **Waybar system tray (`StatusNotifierItem`)**:
-  - Distinct visual icons for **Active** (green), **Excluded window / Paused** (amber), and **Disabled / Grab released** (gray).
-  - Click menu: toggle auto-capitalization, toggle capitalize after `Enter`, toggle exclusion for the current window, Settings, Restart service, Emergency release grab, Exit.
+  - Optional capitalization after `Enter` and on window focus change.
+  - Full **English and Russian** keyboard layout support (`libxkbcommon` on Linux, `ToUnicodeEx` + per-window `GetKeyboardLayout` on Windows).
+  - Recognizes abbreviations (`e.g.`, `i.e.`, `dr.`, `mr.`, `т.е.`, `т.д.`, `т.п.`, `г.`, `ул.` + custom user list), numbers/versions (`3.14`, `1.2.3`), URLs, and emails (`https://example.com/?q=1`, `user@example.com`).
+  - Proper handling of manual `Shift`, `Caps Lock`, `Backspace` undo, `Ctrl+A` replace, keyboard shortcuts, and navigation keys.
+- **Native System Tray**:
+  - **Linux (Waybar)**: `StatusNotifierItem` (`ksni`) + `dbusmenu`.
+  - **Windows 10/11**: native `Shell_NotifyIconW` tray icon + context menu.
+  - Visual states: **Active** (green), **Excluded window / Paused** (amber), **Disabled / Released** (gray).
 - **Native Qt6 Settings GUI (`autocaps-gui`)**:
-  - Compact modern UI supporting Light, Dark, and System themes.
-  - Instant Russian and English UI switching without restart.
-  - Exclusion list management with quick presets (Terminals, IDEs, Password Managers, Games).
-  - Hyprland global hotkey builder (`conf.d/autocaps.conf`) and `systemd --user` autostart toggle.
-- **Zero-polling Hyprland IPC**:
-  - Subscribes to `.socket2.sock` (`activewindow`, `activelayout`, `configreloaded`) and queries `.socket.sock`.
-  - CLI control: `autocaps toggle`, `autocaps enable`, `autocaps disable`, `autocaps status` (`--json`), `autocaps exclude-current`, `autocaps settings`, `autocaps restart`, `autocaps panic`.
-- **Hotplug & Suspend/Resume**:
-  - Keyboard hotplug via `udev` (`AsyncFd`, zero polling).
-  - Subscribes to `org.freedesktop.login1.Manager.PrepareForSleep` to release active modifiers on suspend and resync devices/Hyprland on wake.
+  - Compact modern UI with Light, Dark, and System themes and instant Russian / English UI switching.
+  - Exclusion list management with OS-specific presets (Terminals, IDEs, Password Managers, Games).
+  - Global hotkey configuration (`Hyprland bind` on Linux, `RegisterHotKey` on Windows) and autostart toggle (`systemd --user` on Linux, `HKCU\...\Run` on Windows).
+- **Zero-polling IPC & Suspend/Resume**:
+  - **Linux**: Hyprland `.socket2.sock`, `udev` hotplug, D-Bus `org.autocaps.Daemon`, `systemd-logind` `PrepareForSleep`.
+  - **Windows**: `WH_KEYBOARD_LL` + `SendInput` (with `dwExtraInfo` anti-loop tag), `SetWinEventHook` foreground tracking, Named Pipe `\\.\pipe\autocaps-daemon`, `WM_POWERBROADCAST` sleep/wake.
+  - CLI (`autocaps`): `toggle`, `enable`, `disable`, `status` (`--json`), `exclude-current`, `settings`, `restart`, `panic`.
 
 ### Architecture
 
-- `crates/autocaps-core` — pure capitalization state machine (zero I/O, zero text logging), XDG `config.toml` management, shared D-Bus IPC models.
-- `crates/autocapsd` — background daemon (`evdev` + `uinput` virtual keyboard with self-device filtering, `libxkbcommon`, `udev` hotplug, Hyprland IPC, `ksni` StatusNotifierItem tray, D-Bus `org.autocaps.Daemon`, `logind` sleep/wake).
-- `crates/autocaps-cli` — `autocaps` CLI utility.
-- `gui/` — native **Qt6 C++** settings window (`Qt6Widgets`, `Qt6DBus`, `Qt6Svg`).
+- `crates/autocaps-core` — shared platform-agnostic capitalization state machine, TOML config, and IPC protocol types.
+- `crates/autocapsd` — background daemon (`evdev`/`uinput`/`libxkbcommon`/`ksni`/`zbus` on Linux; `WH_KEYBOARD_LL`/`SendInput`/`Shell_NotifyIconW`/Named Pipes on Windows, `windows_subsystem = "windows"` with no console window).
+- `crates/autocaps-cli` — `autocaps` CLI controller.
+- `gui/` — shared **Qt6 C++** settings window (`Qt6DBus` on Linux, `QLocalSocket` Named Pipes on Windows).
 
-### Security & Wayland Limitations
+### Security & Platform Limitations
 
-1. **100% local**: no telemetry, no network requests.
-2. **No keystroke logging or persistence**: typed text is never written to disk or logged; only a short in-memory rolling token buffer (up to 128 chars) is used and cleared on window switch, navigation, or `Enter`.
-3. **Least privilege**:
-   - Neither `autocaps-gui` nor `autocapsd` runs as `root`.
-   - [packaging/65-autocaps.rules](packaging/65-autocaps.rules) uses `TAG+="uaccess"` (ordered before `73-seat-late.rules`) to grant rw ACLs on `/dev/uinput` and keyboards (`ID_INPUT_KEYBOARD=1`) **only to the active local seat user** (never `0666`).
-4. **Emergency keyboard release**:
-   - Built-in hardware panic combo: **`Ctrl + Alt + Shift + Esc`** immediately releases all grabbed keyboards and virtual keys.
-   - Also available via `autocaps panic` or `pkill -USR1 autocapsd`.
-5. **Password fields on Wayland**:
-   - By Wayland security design, compositors isolate clients and do not expose `zwp_text_input_v3` `content-purpose=password` metadata to external daemons or `evdev`.
-   - **Safe mitigation**: password managers (`KeePassXC`, `Bitwarden`, `1Password`), polkit/pinentry prompts (`hyprpolkitagent`, `polkit-kde-authentication-agent-1`, `gcr-prompter`, `pinentry`), and terminals (`kitty`, `Alacritty`, `foot`, `wezterm`, `ghostty`) are excluded by default, and AutoCaps can be toggled instantly via hotkey or tray.
+1. **100% local & no keystroke logging**: zero telemetry or network requests; typed text is never written to disk or logged.
+2. **Least privilege (no root / no Administrator required)**:
+   - **Linux**: uses per-seat `uaccess` ACLs via [packaging/65-autocaps.rules](packaging/65-autocaps.rules) (never `0666`).
+   - **Windows**: installs per-user (`%LOCALAPPDATA%\Programs\AutoCaps`) and runs at standard Medium integrity level with zero UAC elevation.
+3. **Emergency release**: built-in **`Ctrl + Alt + Shift + Esc`** hardware combo (plus `autocaps panic` and tray menu) immediately releases keyboard interception.
+4. **OS security boundaries (not bypassed)**:
+   - **Wayland**: compositors do not expose `content-purpose=password` metadata from other clients; keep password managers and terminals excluded.
+   - **Windows UIPI**: non-elevated processes cannot intercept or inject input into Administrator-elevated windows or UAC Secure Desktop prompts.
 
 ### Installation
 
-#### Option 1: Install Script (from source)
+#### Windows 10 / 11 (x64)
+
+Download prebuilt artifacts from **GitHub Releases** or **GitHub Actions** (no Rust or Qt6 installation required):
+- **`AutoCaps-Setup-x64.exe`** — Inno Setup installer (per-user, no admin required, optional autostart and Start Menu shortcuts, clean uninstaller).
+- **`AutoCaps-Portable-x64.zip`** — self-contained portable archive with all Qt6 DLLs included.
+
+#### Arch Linux (Wayland / Hyprland)
 
 ```bash
 git clone https://github.com/mivuuu/autocaps.git
@@ -69,42 +70,39 @@ cd autocaps
 systemctl --user enable --now autocaps.service
 ```
 
-The installer builds `autocapsd`, `autocaps`, and `autocaps-gui`, installs icons, `.desktop`, udev rules, D-Bus activation, and `autocaps.service` **without overwriting** any existing `~/.config/autocaps/config.toml`, Hyprland, or Waybar configs.
-
-Uninstall:
-```bash
-./scripts/uninstall.sh          # keeps ~/.config/autocaps/config.toml
-./scripts/uninstall.sh --purge  # also removes user config
-```
-
-#### Option 2: Arch Linux Package (`PKGBUILD`)
-
+Or via `PKGBUILD`:
 ```bash
 cd packaging
 makepkg -si
 systemctl --user enable --now autocaps.service
 ```
 
-### Hyprland & Waybar Setup
-
-**Hyprland** (`~/.config/hypr/hyprland.conf`, see [packaging/hyprland-autocaps.conf](packaging/hyprland-autocaps.conf)):
-```ini
-exec-once = systemctl --user start autocaps.service
-bind = SUPER SHIFT, C, exec, autocaps toggle
-bind = SUPER CTRL SHIFT, E, exec, autocaps exclude-current
+Uninstall on Linux:
+```bash
+./scripts/uninstall.sh          # keeps ~/.config/autocaps/config.toml
+./scripts/uninstall.sh --purge  # also removes user config
 ```
 
-**Waybar** (`~/.config/waybar/config.jsonc`, see [packaging/waybar-autocaps.jsonc](packaging/waybar-autocaps.jsonc)):  
-AutoCaps integrates natively with Waybar's standard `"tray"` module via StatusNotifierItem.
+### Configuration Paths
 
-### Configuration & Build
+- **Linux**: `~/.config/autocaps/config.toml` (`$XDG_CONFIG_HOME/autocaps/config.toml`)
+- **Windows**: `%APPDATA%\autocaps\config.toml`
 
-Configuration is stored according to the XDG Base Directory Specification at `~/.config/autocaps/config.toml` (or `$XDG_CONFIG_HOME/autocaps/config.toml`). Changes from the GUI, tray, CLI, or manual file edits apply immediately without restarting the daemon.
+Changes from the GUI, tray, CLI, or manual file edits apply immediately.
 
+### Building from Source
+
+**Linux**:
 ```bash
 cargo test --workspace
+cargo build --release --workspace
 cmake -S gui -B build-gui -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build-gui
+```
+
+**Windows (MSVC + Qt6 + Inno Setup)**:
+```powershell
+.\scripts\build-windows.ps1
 ```
 
 ---
@@ -113,58 +111,59 @@ cmake --build build-gui
 
 ## Русский
 
-Смартфонная автокапитализация текста для **Arch Linux + Wayland + Hyprland + Waybar** без зависимостей от X11.
+Кроссплатформенная смартфонная автокапитализация текста для **Linux (Arch / Wayland / Hyprland / Waybar)** и **Windows 10 / 11 (x64)**.
 
 Пример:
 `привет! как дела? всё хорошо.` → `Привет! Как дела? Всё хорошо.`
 
 ### Возможности
 
-- **Умная капитализация**:
+- **Единый движок капитализации на Rust (`autocaps-core`)**:
   - Заглавная буква в начале предложения и после `.`, `?`, `!` (включая кавычки и скобки: `«привет!» как дела?`).
-  - Опциональная капитализация после `Enter` и при переключении фокуса окна.
-  - Полная поддержка **русской** и **английской** раскладок через `libxkbcommon` и синхронизацию с Hyprland (`activelayout`, `j/devices`).
+  - Опциональная капитализация после `Enter` и при смене фокуса окна.
+  - Полная поддержка **русской** и **английской** раскладок (`libxkbcommon` на Linux; `ToUnicodeEx` + `GetKeyboardLayout` активного окна на Windows).
   - Учёт **сокращений** (`т.е.`, `т.д.`, `т.п.`, `г.`, `ул.`, `e.g.`, `i.e.`, `dr.`, `mr.` + пользовательский список), **чисел/версий** (`3.14`, `1.2.3`), **URL и email** (`https://example.com/?q=1`, `user@example.com`).
-  - Корректная работа с `Shift`, `Caps Lock`, `Backspace`, сочетаниями клавиш (`Ctrl+...`, `Alt+...`, `Super+...`) и навигационными клавишами.
-- **Системный трей Waybar (`StatusNotifierItem`)**:
-  - Визуально различимые иконки: **Активен** (зелёная), **Исключение для окна** (жёлтая), **Выключен / Перехват снят** (серая).
-  - Меню по клику: включение/выключение, капитализация после `Enter`, переключение исключения для активного окна, Настройки, Перезапуск службы, Аварийное освобождение клавиатуры, Выход.
+  - Корректная обработка ручного `Shift`, `Caps Lock`, отката по `Backspace`, выделения `Ctrl+A`, сочетаний клавиш и навигации.
+- **Нативный системный трей**:
+  - **Linux (Waybar)**: `StatusNotifierItem` (`ksni`) + `dbusmenu`.
+  - **Windows 10/11**: нативный `Shell_NotifyIconW` + контекстное меню.
+  - Визуальные состояния: **Активен** (зелёная иконка), **Исключение для окна / Пауза** (жёлтая), **Выключен / Перехват снят** (серая).
 - **Нативный GUI настроек на Qt6 (`autocaps-gui`)**:
-  - Компактный современный интерфейс с поддержкой светлой, тёмной и системной тем.
-  - Русская и английская локализация с мгновенным переключением.
-  - Управление исключениями (включая быстрые пресеты: терминалы, IDE, менеджеры паролей, игры).
-  - Конструктор горячей клавиши для Hyprland (`bind = ...`) и переключатель автозапуска `systemd --user`.
-- **Интеграция с Hyprland IPC (без polling)**:
-  - Подписка на `.socket2.sock` (`activewindow`, `activelayout`, `configreloaded`) и запросы к `.socket.sock`.
-  - CLI: `autocaps toggle`, `autocaps enable`, `autocaps disable`, `autocaps status` (`--json`), `autocaps exclude-current`, `autocaps settings`, `autocaps restart`, `autocaps panic`.
-- **Надёжность и сон/пробуждение**:
-  - Поддержка горячего подключения/отключения клавиатур через `udev`.
-  - Мониторинг сна и пробуждения (`org.freedesktop.login1.Manager.PrepareForSleep`) с очисткой залипших модификаторов и повторной синхронизацией устройств/Hyprland.
+  - Компактный интерфейс со светлой, тёмной и системной темами и мгновенным переключением языка (RU / EN).
+  - Список исключений с пресетами под ОС (терминалы, IDE, менеджеры паролей, игры).
+  - Настройка глобальной горячей клавиши (`Hyprland bind` на Linux, `RegisterHotKey` на Windows) и автозапуска (`systemd --user` на Linux, `HKCU\...\Run` на Windows).
+- **Событийная работа без polling и сон/пробуждение**:
+  - **Linux**: Hyprland `.socket2.sock`, `udev` hotplug, D-Bus `org.autocaps.Daemon`, `systemd-logind` `PrepareForSleep`.
+  - **Windows**: `WH_KEYBOARD_LL` + `SendInput` (с меткой `dwExtraInfo` против зацикливания), `SetWinEventHook`, Named Pipe `\\.\pipe\autocaps-daemon`, `WM_POWERBROADCAST`.
+  - CLI (`autocaps`): `toggle`, `enable`, `disable`, `status` (`--json`), `exclude-current`, `settings`, `restart`, `panic`.
 
-### Архитектура проекта
+### Архитектура
 
-- `crates/autocaps-core` — чистая библиотека (state machine капитализации без ввода/вывода, XDG-конфигурация `config.toml`, общие типы D-Bus IPC).
-- `crates/autocapsd` — фоновый демон (`evdev` + `uinput` виртуальная клавиатура с исключением собственного устройства, `libxkbcommon`, `udev` hotplug, Hyprland IPC, `ksni` StatusNotifierItem, D-Bus `org.autocaps.Daemon`, `logind` sleep/wake).
-- `crates/autocaps-cli` — утилита командной строки `autocaps`.
-- `gui/` — графический интерфейс настроек на **Qt6 C++** (`Qt6Widgets`, `Qt6DBus`, `Qt6Svg`).
+- `crates/autocaps-core` — общий платформонезависимый движок капитализации, конфиг `config.toml` и модели IPC.
+- `crates/autocapsd` — фоновая служба (`evdev`/`uinput`/`libxkbcommon`/`ksni`/`zbus` на Linux; `WH_KEYBOARD_LL`/`SendInput`/`Shell_NotifyIconW`/Named Pipes на Windows, без консольного окна).
+- `crates/autocaps-cli` — CLI-утилита `autocaps`.
+- `gui/` — общее окно настроек на **Qt6 C++** (`Qt6DBus` на Linux, `QLocalSocket` Named Pipes на Windows).
 
-### Безопасность и ограничения Wayland
+### Безопасность и ограничения платформ
 
-1. **Полностью локальная работа**: без телеметрии и сетевых запросов.
-2. **Конфиденциальность текста**: введённый текст **никогда не записывается на диск и не попадает в логи**. В оперативной памяти хранится только короткий скользящий буфер текущего токена/контекста (до 128 символов), очищаемый при смене окна, навигации или `Enter`.
-3. **Минимальные привилегии**:
-   - Графический интерфейс (`autocaps-gui`) и демон работают от обычного пользователя, **не от `root`**.
-   - Правило udev [packaging/65-autocaps.rules](packaging/65-autocaps.rules) использует `TAG+="uaccess"` (выполняется до `73-seat-late.rules`), выдавая права на `/dev/uinput` и клавиатуры (`/dev/input/event*` с `ID_INPUT_KEYBOARD=1`) **только активному локальному пользователю сеанса** (без `0666`).
-4. **Аварийное отключение перехвата клавиатуры**:
-   - Аппаратная комбинация встроена в обработчик `evdev`: **`Ctrl + Alt + Shift + Esc`** немедленно освобождает все захваченные клавиатуры и отпускает виртуальные клавиши.
-   - Также доступны команды `autocaps panic` и `pkill -USR1 autocapsd`.
-5. **Ограничения полей ввода пароля в Wayland**:
-   - Из-за модели безопасности Wayland композитор не передаёт сторонним сервисам и уровню `evdev` метаданные о том, является ли активное текстовое поле полем ввода пароля (`zwp_text_input_v3` `content-purpose=password` изолирован между клиентом и композитором).
-   - **Безопасная альтернатива**: по умолчанию в список исключений уже добавлены менеджеры паролей (`KeePassXC`, `Bitwarden`, `1Password`), агенты аутентификации (`hyprpolkitagent`, `polkit-kde-authentication-agent-1`, `gcr-prompter`, `pinentry`) и терминалы (`kitty`, `Alacritty`, `foot`, `wezterm`, `ghostty`), а также предусмотрено мгновенное отключение горячей клавишей или из трея.
+1. **Полностью локально и без записи текста**: никакой телеметрии и сетевых запросов; вводимый текст никогда не сохраняется на диск и не попадает в логи.
+2. **Минимальные привилегии (без `root` и без прав администратора)**:
+   - **Linux**: правила udev [packaging/65-autocaps.rules](packaging/65-autocaps.rules) с `TAG+="uaccess"` выдают права только активному локальному пользователю сеанса (без `0666`).
+   - **Windows**: установка в пользовательский каталог (`%LOCALAPPDATA%\Programs\AutoCaps`) и работа без UAC.
+3. **Аварийное отключение**: комбинация **`Ctrl + Alt + Shift + Esc`** (а также `autocaps panic` и пункт в трее) мгновенно снимает перехват клавиатуры.
+4. **Ограничения безопасности ОС (без обхода)**:
+   - **Wayland**: композитор не передаёт метаданные полей пароля (`content-purpose=password`) сторонним процессам — добавляйте менеджеры паролей и терминалы в исключения.
+   - **Windows UIPI**: процесс без прав администратора не перехватывает и не модифицирует ввод в окнах, запущенных от имени администратора, и на экране UAC.
 
 ### Установка
 
-#### Вариант 1: Скрипт установки (из исходников)
+#### Windows 10 / 11 (x64)
+
+Готовые сборки создаются автоматически через **GitHub Actions** и **GitHub Releases** (устанавливать Rust и Qt6 не требуется):
+- **`AutoCaps-Setup-x64.exe`** — установщик Inno Setup (без прав администратора, опциональный автозапуск и деинсталлятор).
+- **`AutoCaps-Portable-x64.zip`** — портативная сборка со всеми библиотеками Qt6.
+
+#### Arch Linux (Wayland / Hyprland)
 
 ```bash
 git clone https://github.com/mivuuu/autocaps.git
@@ -173,43 +172,37 @@ cd autocaps
 systemctl --user enable --now autocaps.service
 ```
 
-Скрипт:
-- соберёт `autocapsd`, `autocaps` и `autocaps-gui`;
-- установит бинарники, иконки, `.desktop`, правила `udev`, D-Bus активацию и `autocaps.service`;
-- **не перезапишет** существующие `~/.config/autocaps/config.toml` и конфигурации Hyprland/Waybar.
-
-Удаление:
-```bash
-./scripts/uninstall.sh          # сохранит ~/.config/autocaps/config.toml
-./scripts/uninstall.sh --purge  # удалит также конфигурацию
-```
-
-#### Вариант 2: Пакет Arch Linux (`PKGBUILD`)
-
+Либо через `PKGBUILD`:
 ```bash
 cd packaging
 makepkg -si
 systemctl --user enable --now autocaps.service
 ```
 
-### Настройка Hyprland и Waybar
-
-**Hyprland** (`~/.config/hypr/hyprland.conf`, см. [packaging/hyprland-autocaps.conf](packaging/hyprland-autocaps.conf)):
-```ini
-exec-once = systemctl --user start autocaps.service
-bind = SUPER SHIFT, C, exec, autocaps toggle
-bind = SUPER CTRL SHIFT, E, exec, autocaps exclude-current
+Удаление на Linux:
+```bash
+./scripts/uninstall.sh          # сохранит ~/.config/autocaps/config.toml
+./scripts/uninstall.sh --purge  # удалит также конфигурацию
 ```
 
-**Waybar** (`~/.config/waybar/config.jsonc`, см. [packaging/waybar-autocaps.jsonc](packaging/waybar-autocaps.jsonc)):  
-Достаточно включённого стандартного модуля `"tray"` — AutoCaps отобразится в нём через StatusNotifierItem.
+### Хранение настроек
 
-### Конфигурация и сборка
+- **Linux**: `~/.config/autocaps/config.toml` (`$XDG_CONFIG_HOME/autocaps/config.toml`)
+- **Windows**: `%APPDATA%\autocaps\config.toml`
 
-Файл настроек хранится по XDG Base Directory Specification: `~/.config/autocaps/config.toml` (или `$XDG_CONFIG_HOME/autocaps/config.toml`). Изменения из GUI, трея, CLI или при ручном редактировании `config.toml` применяются сразу без перезапуска демона.
+Изменения из GUI, трея, CLI или при ручном редактировании файла применяются сразу без перезапуска.
 
+### Сборка из исходников
+
+**Linux**:
 ```bash
 cargo test --workspace
+cargo build --release --workspace
 cmake -S gui -B build-gui -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build-gui
+```
+
+**Windows (MSVC + Qt6 + Inno Setup)**:
+```powershell
+.\scripts\build-windows.ps1
 ```

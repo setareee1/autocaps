@@ -1,0 +1,89 @@
+name: CI & Windows Release Build
+
+on:
+  push:
+    branches: [main, "feature/*"]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  linux:
+    name: Linux (Ubuntu x64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            cmake ninja-build pkg-config \
+            libudev-dev libxkbcommon-dev libdbus-1-dev \
+            qt6-base-dev qt6-svg-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Run Rust unit tests
+        run: cargo test --locked --workspace
+
+      - name: Build Rust release binaries
+        run: cargo build --release --locked --workspace
+
+      - name: Build Qt6 Settings GUI
+        run: |
+          cmake -S gui -B build-gui -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-gui
+
+  windows:
+    name: Windows 10/11 (x64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Install Qt6 (MSVC x64)
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.8.*"
+          host: "windows"
+          target: "desktop"
+          arch: "win64_msvc2022_64"
+
+      - name: Ensure Inno Setup 6 and Ninja are installed
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) {
+            choco install ninja -y --no-progress
+          }
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+          }
+
+      - name: Build Windows tests, binaries, Portable ZIP & Installer EXE
+        shell: pwsh
+        run: ./scripts/build-windows.ps1
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: AutoCaps-Windows-x64
+          path: |
+            dist/AutoCaps-Setup-x64.exe
+            dist/AutoCaps-Portable-x64.zip
+
+      - name: Publish GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/AutoCaps-Setup-x64.exe
+            dist/AutoCaps-Portable-x64.zip

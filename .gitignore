@@ -1,5 +1,7 @@
 /target/
 /build/
+/build-gui-win/
+/dist/
 /gui/build/
 *.pkg.tar.zst
 *.pkg.tar.xz

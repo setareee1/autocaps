@@ -4,6 +4,8 @@
 #include <QString>
 #include <QStringList>
 
+class QLocalSocket;
+
 namespace autocaps {
 
 struct DaemonStatusDto {
@@ -48,9 +50,19 @@ signals:
 private slots:
     void onStatusChangedSignal(const QString& json);
     void onNameOwnerChanged(const QString& name, const QString& oldOwner, const QString& newOwner);
+    void onPipeReadyRead();
+    void onPipeDisconnected();
+    void connectPipeSubscription();
 
 private:
+    static DaemonStatusDto parseStatusObject(const QJsonObject& o);
     static DaemonStatusDto parseStatusJson(const QString& json);
+
+#ifdef Q_OS_WIN
+    QLocalSocket* m_subSocket = nullptr;
+    QByteArray m_pipeBuffer;
+    void sendPipeCommand(const QString& cmd);
+#endif
 };
 
 }  // namespace autocaps

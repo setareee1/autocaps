@@ -7,7 +7,7 @@ use nix::fcntl::{fcntl, FcntlArg, OFlag};
 use std::collections::{HashMap, HashSet};
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::unix::AsyncFd;
 use tokio::sync::mpsc;
 use tracing::{debug, error, info, warn};
@@ -158,12 +158,23 @@ struct GrabbedDeviceHandle {
     shutdown_tx: tokio::sync::oneshot::Sender<()>,
 }
 
+struct BackspaceHold {
+    started_at: Instant,
+    ctrl_word: bool,
+    has_non_shift_mods: bool,
+    saw_ev_rep: bool,
+    last_flushed_repeats: usize,
+}
+
 /// Shared runtime state owned by the single-threaded input task.
 pub struct InputRuntime {
     virtual_out: VirtualOutput,
     grabbed: HashMap<PathBuf, GrabbedDeviceHandle>,
     phys_key_counts: HashMap<u16, usize>,
     caps_lock: bool,
+    repeat_delay_ms: u64,
+    repeat_rate_hz: u64,
+    backspace_hold: Option<BackspaceHold>,
     dev_msg_tx: mpsc::UnboundedSender<DeviceMessage>,
     dev_msg_rx: mpsc::UnboundedReceiver<DeviceMessage>,
     status_tx: mpsc::UnboundedSender<InputStatusEvent>,
@@ -180,6 +191,9 @@ impl InputRuntime {
             grabbed: HashMap::new(),
             phys_key_counts: HashMap::new(),
             caps_lock: false,
+            repeat_delay_ms: 600,
+            repeat_rate_hz: 25,
+            backspace_hold: None,
             dev_msg_tx,
             dev_msg_rx,
             status_tx,
@@ -192,7 +206,17 @@ impl InputRuntime {
         self.caps_lock = caps;
     }
 
+    pub fn set_repeat_config(&mut self, delay_ms: u64, rate_hz: u64) {
+        self.repeat_delay_ms = delay_ms.max(50);
+        self.repeat_rate_hz = rate_hz.max(1);
+    }
+
+    pub fn clear_backspace_hold(&mut self) {
+        self.backspace_hold = None;
+    }
+
     pub fn release_all_held_keys(&mut self) {
+        self.backspace_hold = None;
         self.virtual_out.release_all();
         self.phys_key_counts.clear();
         for handle in self.grabbed.values_mut() {
@@ -461,6 +485,39 @@ impl InputRuntime {
                     self.virtual_out.release_synthetic_shift_if_active(phys_shift);
                 }
 
+                // Handle Backspace auto-repeat (both kernel EV_REP value==2 and Wayland compositor hold)
+                if key == KeyCode::KEY_BACKSPACE {
+                    if value == 2 {
+                        if config.general.enabled && !active_window_excluded && !self.grab_paused {
+                            if let Some(h) = self.backspace_hold.as_mut() {
+                                h.saw_ev_rep = true;
+                                let ctrl_word = h.ctrl_word;
+                                let has_non_shift_mods = h.has_non_shift_mods;
+                                engine.process_key(KeyEventInput::Backspace {
+                                    ctrl_word,
+                                    has_non_shift_mods,
+                                });
+                            }
+                        }
+                        self.virtual_out.emit_key(key, value);
+                        return;
+                    } else if value == 0 {
+                        if config.general.enabled && !active_window_excluded && !self.grab_paused {
+                            self.flush_backspace_repeats(engine, true);
+                        } else {
+                            self.backspace_hold = None;
+                        }
+                        self.virtual_out.emit_key(key, value);
+                        return;
+                    }
+                } else if value == 1 && !is_modifier_key(key) {
+                    if config.general.enabled && !active_window_excluded && !self.grab_paused {
+                        self.flush_backspace_repeats(engine, false);
+                    } else {
+                        self.backspace_hold = None;
+                    }
+                }
+
                 // Pass through releases, repeats, modifiers, disabled state, or excluded apps untouched
                 if value != 1
                     || is_modifier_key(key)
@@ -484,6 +541,16 @@ impl InputRuntime {
                     self.ctrl_held() && !self.alt_held() && !altgr_held && !self.super_held();
                 let has_non_shift_mods = self.has_non_shift_mods();
 
+                if key == KeyCode::KEY_BACKSPACE {
+                    self.backspace_hold = Some(BackspaceHold {
+                        started_at: Instant::now(),
+                        ctrl_word: ctrl_only && !shift_held,
+                        has_non_shift_mods: has_non_shift_mods && !(ctrl_only && !shift_held),
+                        saw_ev_rep: false,
+                        last_flushed_repeats: 0,
+                    });
+                }
+
                 let classified: KeyEventInput = xkb.classify_key(
                     key,
                     shift_held,
@@ -501,6 +568,56 @@ impl InputRuntime {
                 }
             }
         }
+    }
+
+    fn flush_backspace_repeats(&mut self, engine: &mut AutoCapsEngine, release: bool) {
+        let Some(hold) = self.backspace_hold.as_mut() else {
+            return;
+        };
+        if !hold.saw_ev_rep {
+            let elapsed_ms = hold.started_at.elapsed().as_millis() as u64;
+            let total = compute_compositor_repeats(
+                elapsed_ms,
+                self.repeat_delay_ms,
+                self.repeat_rate_hz,
+            );
+            let delta = total.saturating_sub(hold.last_flushed_repeats);
+            if delta > 0 {
+                if hold.ctrl_word || hold.has_non_shift_mods {
+                    for _ in 0..delta {
+                        engine.process_key(KeyEventInput::Backspace {
+                            ctrl_word: hold.ctrl_word,
+                            has_non_shift_mods: hold.has_non_shift_mods,
+                        });
+                    }
+                } else {
+                    engine.process_backspace_repeat(delta);
+                }
+                hold.last_flushed_repeats = total;
+            }
+        }
+        if release {
+            self.backspace_hold = None;
+        }
+    }
+}
+
+fn compute_compositor_repeats(elapsed_ms: u64, delay_ms: u64, rate_hz: u64) -> usize {
+    if elapsed_ms < delay_ms || rate_hz == 0 {
+        return 0;
+    }
+    (1 + ((elapsed_ms - delay_ms) * rate_hz) / 1000) as usize
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compositor_repeat_calculation_matches_delay_and_rate() {
+        assert_eq!(compute_compositor_repeats(100, 250, 35), 0);
+        assert_eq!(compute_compositor_repeats(250, 250, 35), 1);
+        assert_eq!(compute_compositor_repeats(1250, 250, 35), 36);
     }
 }
 

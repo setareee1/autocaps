@@ -210,13 +210,25 @@ void MainWindow::setupUi() {
     exclLayout->addLayout(presetRow);
 
     connect(m_btnPresetTerms, &QPushButton::clicked, this, [this]() {
+#ifdef Q_OS_WIN
+        onAddPreset({"WindowsTerminal.exe", "OpenConsole.exe", "cmd.exe", "powershell.exe", "pwsh.exe"});
+#else
         onAddPreset({"kitty", "Alacritty", "foot", "org.wezfurlong.wezterm", "com.mitchellh.ghostty", "konsole", "xterm"});
+#endif
     });
     connect(m_btnPresetIdes, &QPushButton::clicked, this, [this]() {
+#ifdef Q_OS_WIN
+        onAddPreset({"Code.exe", "devenv.exe", "idea64.exe", "clion64.exe", "pycharm64.exe", "rustrover64.exe"});
+#else
         onAddPreset({"code", "code-oss", "VSCodium", "dev.zed.Zed", "neovide", "jetbrains-idea", "jetbrains-clion", "jetbrains-pycharm", "jetbrains-rustrover"});
+#endif
     });
     connect(m_btnPresetPasswords, &QPushButton::clicked, this, [this]() {
+#ifdef Q_OS_WIN
+        onAddPreset({"KeePassXC.exe", "KeePass.exe", "Bitwarden.exe", "1Password.exe", "consent.exe"});
+#else
         onAddPreset({"org.keepassxc.KeePassXC", "Bitwarden", "1Password", "hyprpolkitagent", "polkit-kde-authentication-agent-1", "gcr-prompter", "pinentry"});
+#endif
     });
     connect(m_btnPresetGames, &QPushButton::clicked, this, [this]() {
         onAddPreset({"gamescope", "steam_app_*", "lutris"});
@@ -239,7 +251,11 @@ void MainWindow::setupUi() {
 
     auto* modsRow = new QHBoxLayout();
     m_lblModifiers = new QLabel(this);
+#ifdef Q_OS_WIN
+    m_modSuper = new QCheckBox("WIN", this);
+#else
     m_modSuper = new QCheckBox("SUPER", this);
+#endif
     m_modCtrl = new QCheckBox("CTRL", this);
     m_modAlt = new QCheckBox("ALT", this);
     m_modShift = new QCheckBox("SHIFT", this);
@@ -273,6 +289,9 @@ void MainWindow::setupUi() {
     m_btnCopyBind = new QPushButton(this);
     m_btnApplyHypr = new QPushButton(this);
     m_btnApplyHypr->setObjectName("primary");
+#ifdef Q_OS_WIN
+    m_btnApplyHypr->setVisible(false);
+#endif
     bindActions->addWidget(m_btnCopyBind);
     bindActions->addWidget(m_btnApplyHypr);
     bindActions->addStretch();
@@ -343,7 +362,7 @@ void MainWindow::loadIntoUi() {
 
     const QString modsUpper = m_config.modifiers.toUpper();
     QSignalBlocker m1(m_modSuper), m2(m_modCtrl), m3(m_modAlt), m4(m_modShift), m5(m_editHotkeyKey);
-    m_modSuper->setChecked(modsUpper.contains("SUPER"));
+    m_modSuper->setChecked(modsUpper.contains("SUPER") || modsUpper.contains("WIN"));
     m_modCtrl->setChecked(modsUpper.contains("CTRL"));
     m_modAlt->setChecked(modsUpper.contains("ALT"));
     m_modShift->setChecked(modsUpper.contains("SHIFT"));
@@ -401,6 +420,9 @@ void MainWindow::retranslateUi() {
     m_lblBindPreview->setText(trText(l, "lbl_bind_preview"));
     m_btnCopyBind->setText(trText(l, "btn_copy"));
     m_btnApplyHypr->setText(trText(l, "btn_apply_hypr"));
+#ifdef Q_OS_WIN
+    m_lblHyprFeedback->setText(trText(l, "win_hotkey_note"));
+#endif
 
     m_grpSecurity->setTitle(trText(l, "grp_security"));
     m_lblSecurityNote->setText(trText(l, "security_note"));
@@ -615,7 +637,11 @@ void MainWindow::onAddPreset(const QStringList& classes) {
 void MainWindow::onHotkeyChanged() {
     if (m_updatingUi) return;
     QStringList mods;
+#ifdef Q_OS_WIN
+    if (m_modSuper->isChecked()) mods << "WIN";
+#else
     if (m_modSuper->isChecked()) mods << "SUPER";
+#endif
     if (m_modCtrl->isChecked()) mods << "CTRL";
     if (m_modAlt->isChecked()) mods << "ALT";
     if (m_modShift->isChecked()) mods << "SHIFT";
@@ -626,10 +652,21 @@ void MainWindow::onHotkeyChanged() {
     }
     updateBindPreview();
     ConfigManager::save(m_config);
+#ifdef Q_OS_WIN
+    m_dbus->reloadConfig();
+#endif
 }
 
 void MainWindow::updateBindPreview() {
+#ifdef Q_OS_WIN
+    const QString m = m_config.modifiers.trimmed();
+    const QString k = m_config.key.trimmed().isEmpty() ? QStringLiteral("C") : m_config.key.trimmed();
+    QStringList parts = m.split(' ', Qt::SkipEmptyParts);
+    parts << k;
+    m_editBindPreview->setText(parts.join(" + "));
+#else
     m_editBindPreview->setText(m_config.hyprlandBindLine());
+#endif
 }
 
 void MainWindow::onCopyBind() {
