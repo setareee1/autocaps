@@ -191,6 +191,7 @@ async fn run_daemon() -> anyhow::Result<()> {
                             active_window_address = address;
                             active_window_class = class;
                             active_window_excluded = config.is_class_excluded(&active_window_class);
+                            input_rt.clear_backspace_hold();
                             engine.on_window_focus_changed(active_window_excluded);
                             status_dirty = true;
                         }
@@ -209,6 +210,9 @@ async fn run_daemon() -> anyhow::Result<()> {
                         caps_lock = cl;
                         input_rt.set_caps_lock(caps_lock);
                         status_dirty = true;
+                    }
+                    HyprEvent::RepeatConfig { delay_ms, rate_hz } => {
+                        input_rt.set_repeat_config(delay_ms, rate_hz);
                     }
                 }
             }

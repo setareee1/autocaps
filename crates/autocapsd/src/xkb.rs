@@ -114,11 +114,18 @@ impl XkbMapper {
         if ctrl_only && key == KeyCode::KEY_A && !shift_held {
             return KeyEventInput::SelectAll;
         }
+        if ctrl_only && key == KeyCode::KEY_X && !shift_held {
+            return KeyEventInput::Cut;
+        }
         match key {
             KeyCode::KEY_ENTER | KeyCode::KEY_KPENTER => KeyEventInput::Enter { has_non_shift_mods },
             KeyCode::KEY_SPACE => KeyEventInput::Space { has_non_shift_mods },
             KeyCode::KEY_TAB => KeyEventInput::Tab { has_non_shift_mods },
-            KeyCode::KEY_BACKSPACE => KeyEventInput::Backspace { has_non_shift_mods },
+            KeyCode::KEY_BACKSPACE => KeyEventInput::Backspace {
+                ctrl_word: ctrl_only && !shift_held,
+                has_non_shift_mods: has_non_shift_mods && !(ctrl_only && !shift_held),
+            },
+            KeyCode::KEY_DELETE => KeyEventInput::Delete { has_non_shift_mods },
             KeyCode::KEY_ESC => KeyEventInput::Escape,
             KeyCode::KEY_LEFT
             | KeyCode::KEY_RIGHT
@@ -127,8 +134,7 @@ impl XkbMapper {
             | KeyCode::KEY_HOME
             | KeyCode::KEY_END
             | KeyCode::KEY_PAGEUP
-            | KeyCode::KEY_PAGEDOWN
-            | KeyCode::KEY_DELETE => KeyEventInput::Navigation,
+            | KeyCode::KEY_PAGEDOWN => KeyEventInput::Navigation,
             _ => {
                 let xkb_kc: xkb::Keycode = (key.code() + EVDEV_TO_XKB_OFFSET).into();
                 let unshifted = self.char_at_level(xkb_kc, 0);
@@ -307,6 +313,27 @@ mod tests {
                 can_auto_capitalize: false,
                 shift_held: true,
                 caps_lock: false,
+                has_non_shift_mods: false,
+            }
+        );
+        assert_eq!(
+            mapper.classify_key(KeyCode::KEY_BACKSPACE, false, true, false, false, true),
+            KeyEventInput::Backspace {
+                ctrl_word: true,
+                has_non_shift_mods: false,
+            }
+        );
+        assert_eq!(
+            mapper.classify_key(KeyCode::KEY_A, false, true, false, false, true),
+            KeyEventInput::SelectAll
+        );
+        assert_eq!(
+            mapper.classify_key(KeyCode::KEY_X, false, true, false, false, true),
+            KeyEventInput::Cut
+        );
+        assert_eq!(
+            mapper.classify_key(KeyCode::KEY_DELETE, false, false, false, false, false),
+            KeyEventInput::Delete {
                 has_non_shift_mods: false,
             }
         );

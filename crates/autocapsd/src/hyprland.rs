@@ -21,6 +21,10 @@ pub enum HyprEvent {
         active_layout_name: String,
         caps_lock: bool,
     },
+    RepeatConfig {
+        delay_ms: u64,
+        rate_hz: u64,
+    },
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -67,6 +71,8 @@ struct KeyboardDeviceJson {
 struct OptionJson {
     #[serde(default)]
     str: String,
+    #[serde(default)]
+    int: i64,
     #[serde(default)]
     set: bool,
 }
@@ -179,6 +185,18 @@ impl HyprClient {
         Ok((rmlvo, active_idx, active_name, caps_lock))
     }
 
+    async fn fetch_option_int(&self, option: &str, default_val: u64) -> u64 {
+        let cmd = format!("j/getoption {option}");
+        match self.query_raw(&cmd).await {
+            Ok(raw) => serde_json::from_str::<OptionJson>(&raw)
+                .ok()
+                .filter(|o| o.int > 0)
+                .map(|o| o.int as u64)
+                .unwrap_or(default_val),
+            Err(_) => default_val,
+        }
+    }
+
     async fn fetch_option_str(&self, option: &str) -> String {
         let cmd = format!("j/getoption {option}");
         match self.query_raw(&cmd).await {
@@ -279,6 +297,9 @@ async fn sync_full_state(client: &HyprClient, tx: &mpsc::UnboundedSender<HyprEve
             caps_lock,
         });
     }
+    let delay_ms = client.fetch_option_int("input:repeat_delay", 600).await;
+    let rate_hz = client.fetch_option_int("input:repeat_rate", 25).await;
+    let _ = tx.send(HyprEvent::RepeatConfig { delay_ms, rate_hz });
 }
 
 async fn handle_event_line(
@@ -311,6 +332,11 @@ async fn handle_event_line(
                     active_layout_name,
                     caps_lock,
                 });
+            }
+            if event_name == "configreloaded" {
+                let delay_ms = client.fetch_option_int("input:repeat_delay", 600).await;
+                let rate_hz = client.fetch_option_int("input:repeat_rate", 25).await;
+                let _ = tx.send(HyprEvent::RepeatConfig { delay_ms, rate_hz });
             }
         }
         _ => {}

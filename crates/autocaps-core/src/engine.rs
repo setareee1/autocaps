@@ -1,7 +1,7 @@
 use crate::config::Config;
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 
-const MAX_HISTORY: usize = 128;
+const MAX_HISTORY: usize = 4096;
 
 /// Built-in English abbreviations (lowercase, without trailing dot).
 const EN_ABBREVIATIONS: &[&str] = &[
@@ -40,9 +40,14 @@ pub enum KeyEventInput {
         has_non_shift_mods: bool,
     },
     Backspace {
+        ctrl_word: bool,
+        has_non_shift_mods: bool,
+    },
+    Delete {
         has_non_shift_mods: bool,
     },
     SelectAll,
+    Cut,
     Escape,
     Navigation,
 }
@@ -58,6 +63,14 @@ struct HistoryItem {
     prev_capitalize_next: bool,
     prev_sentence_ended: bool,
     prev_sentence_ended_ellipsis: bool,
+}
+
+/// Tracks whether the start of `history` (or empty `history`) is a known text/line start
+/// or an unknown editing position (e.g. after arrow-key navigation or buffer overflow).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BufferOrigin {
+    ConfirmedStart,
+    Unknown,
 }
 
 #[derive(Debug, Clone)]
@@ -95,15 +108,17 @@ impl From<&Config> for EngineSettings {
 }
 
 /// Pure, zero-I/O capitalization state machine.
-/// Keeps only a short in-memory rolling buffer (`<= 128` chars) that is never logged or persisted.
+/// Keeps only a bounded in-memory rolling buffer (`<= 4096` chars) that is never logged or persisted.
 #[derive(Debug)]
 pub struct AutoCapsEngine {
     settings: EngineSettings,
     capitalize_next: bool,
+    confirmed_start_cap: bool,
     sentence_ended: bool,
     sentence_ended_ellipsis: bool,
     just_selected_all: bool,
-    history: Vec<HistoryItem>,
+    origin: BufferOrigin,
+    history: VecDeque<HistoryItem>,
 }
 
 impl AutoCapsEngine {
@@ -112,10 +127,16 @@ impl AutoCapsEngine {
         Self {
             settings,
             capitalize_next: start_cap,
+            confirmed_start_cap: start_cap,
             sentence_ended: false,
             sentence_ended_ellipsis: false,
             just_selected_all: false,
-            history: Vec::with_capacity(MAX_HISTORY),
+            origin: if start_cap {
+                BufferOrigin::ConfirmedStart
+            } else {
+                BufferOrigin::Unknown
+            },
+            history: VecDeque::with_capacity(128),
         }
     }
 
@@ -123,9 +144,9 @@ impl AutoCapsEngine {
         let was_enabled = self.settings.enabled;
         self.settings = settings;
         if !self.settings.enabled {
-            self.reset_context(false);
+            self.reset_unknown();
         } else if !was_enabled {
-            self.reset_context(self.settings.capitalize_after_sentence);
+            self.reset_confirmed_start(self.settings.capitalize_after_sentence);
         }
     }
 
@@ -133,24 +154,58 @@ impl AutoCapsEngine {
         self.capitalize_next
     }
 
-    /// Called when the active Wayland window changes or keyboard context is reset.
+    /// Called when the active window changes or keyboard context is reset.
     pub fn on_window_focus_changed(&mut self, is_excluded: bool) {
         if !self.settings.enabled || is_excluded {
-            self.reset_context(false);
+            self.reset_unknown();
         } else {
-            self.reset_context(
-                self.settings.capitalize_on_focus && self.settings.capitalize_after_sentence,
-            );
+            let cap = self.settings.capitalize_on_focus && self.settings.capitalize_after_sentence;
+            self.reset_confirmed_start(cap);
         }
     }
 
-    /// Clears rolling token buffer and sets `capitalize_next`.
-    pub fn reset_context(&mut self, capitalize_next: bool) {
+    /// Clears rolling token buffer and resets to a confirmed start boundary.
+    pub fn reset_confirmed_start(&mut self, capitalize_next: bool) {
         self.history.clear();
         self.sentence_ended = false;
         self.sentence_ended_ellipsis = false;
         self.just_selected_all = false;
+        self.origin = BufferOrigin::ConfirmedStart;
+        self.confirmed_start_cap = capitalize_next;
         self.capitalize_next = capitalize_next;
+    }
+
+    /// Clears rolling token buffer and marks context origin as unknown (e.g. cursor navigation).
+    pub fn reset_unknown(&mut self) {
+        self.history.clear();
+        self.sentence_ended = false;
+        self.sentence_ended_ellipsis = false;
+        self.just_selected_all = false;
+        self.origin = BufferOrigin::Unknown;
+        self.confirmed_start_cap = false;
+        self.capitalize_next = false;
+    }
+
+    /// Backwards-compatible helper: resets to confirmed start if `capitalize_next` is true, else unknown.
+    pub fn reset_context(&mut self, capitalize_next: bool) {
+        if capitalize_next {
+            self.reset_confirmed_start(true);
+        } else {
+            self.reset_unknown();
+        }
+    }
+
+    /// Applies `count` repeated Backspace events efficiently (e.g. compositor auto-repeat on hold).
+    pub fn process_backspace_repeat(&mut self, count: usize) {
+        for _ in 0..count {
+            self.process_key(KeyEventInput::Backspace {
+                ctrl_word: false,
+                has_non_shift_mods: false,
+            });
+            if self.history.is_empty() {
+                break;
+            }
+        }
     }
 
     /// Processes a key press event and returns whether Shift should be injected.
@@ -167,38 +222,78 @@ impl AutoCapsEngine {
                 self.sentence_ended = false;
                 self.sentence_ended_ellipsis = false;
                 self.just_selected_all = true;
+                self.origin = BufferOrigin::Unknown;
                 self.capitalize_next = false;
                 EngineDecision {
                     inject_shift: false,
                 }
             }
+            KeyEventInput::Cut => {
+                if self.just_selected_all {
+                    self.reset_confirmed_start(self.settings.capitalize_after_sentence);
+                } else {
+                    self.reset_unknown();
+                }
+                EngineDecision {
+                    inject_shift: false,
+                }
+            }
             KeyEventInput::Escape => {
-                self.just_selected_all = false;
+                if self.just_selected_all {
+                    // Escape cancels Ctrl+A selection without deleting unknown underlying text.
+                    self.reset_unknown();
+                }
                 EngineDecision {
                     inject_shift: false,
                 }
             }
             KeyEventInput::Navigation => {
-                self.reset_context(false);
+                self.reset_unknown();
                 EngineDecision {
                     inject_shift: false,
                 }
             }
-            KeyEventInput::Backspace { has_non_shift_mods } => {
+            KeyEventInput::Delete { has_non_shift_mods } => {
+                let was_select_all = self.just_selected_all;
+                if was_select_all && !has_non_shift_mods {
+                    self.reset_confirmed_start(self.settings.capitalize_after_sentence);
+                } else {
+                    self.reset_unknown();
+                }
+                EngineDecision {
+                    inject_shift: false,
+                }
+            }
+            KeyEventInput::Backspace {
+                ctrl_word,
+                has_non_shift_mods,
+            } => {
                 let was_select_all = self.just_selected_all;
                 self.just_selected_all = false;
-                if was_select_all && !has_non_shift_mods {
-                    self.reset_context(self.settings.capitalize_after_sentence);
+                if was_select_all && (!has_non_shift_mods || ctrl_word) {
+                    self.reset_confirmed_start(self.settings.capitalize_after_sentence);
                 } else if has_non_shift_mods {
-                    self.reset_context(false);
-                } else if let Some(prev) = self.history.pop() {
-                    self.capitalize_next = prev.prev_capitalize_next;
-                    self.sentence_ended = prev.prev_sentence_ended;
-                    self.sentence_ended_ellipsis = prev.prev_sentence_ended_ellipsis;
+                    self.reset_unknown();
+                } else if ctrl_word {
+                    self.pop_word_backwards();
+                } else if let Some(prev) = self.history.pop_back() {
+                    if self.history.is_empty() && self.origin == BufferOrigin::ConfirmedStart {
+                        self.capitalize_next = self.confirmed_start_cap;
+                        self.sentence_ended = false;
+                        self.sentence_ended_ellipsis = false;
+                    } else {
+                        self.capitalize_next = prev.prev_capitalize_next;
+                        self.sentence_ended = prev.prev_sentence_ended;
+                        self.sentence_ended_ellipsis = prev.prev_sentence_ended_ellipsis;
+                    }
                 } else {
-                    self.capitalize_next = false;
+                    // Empty history: distinguish confirmed start of field vs unknown cursor position.
                     self.sentence_ended = false;
                     self.sentence_ended_ellipsis = false;
+                    self.capitalize_next = match self.origin {
+                        BufferOrigin::ConfirmedStart => self.confirmed_start_cap,
+                        BufferOrigin::Unknown => false,
+                    };
                 }
                 EngineDecision {
                     inject_shift: false,
@@ -206,22 +301,30 @@ impl AutoCapsEngine {
             }
             KeyEventInput::Enter { has_non_shift_mods } => {
                 if has_non_shift_mods {
-                    self.reset_context(false);
+                    self.reset_unknown();
                     return EngineDecision {
                         inject_shift: false,
                     };
                 }
                 let ended_sentence = self.settings.capitalize_after_sentence
                     && self.should_capitalize_after_boundary();
-                self.reset_context(self.settings.capitalize_after_enter || ended_sentence);
+                self.reset_confirmed_start(self.settings.capitalize_after_enter || ended_sentence);
                 EngineDecision {
                     inject_shift: false,
                 }
             }
             KeyEventInput::Space { has_non_shift_mods } => {
+                let was_select_all = self.just_selected_all;
                 self.just_selected_all = false;
                 if has_non_shift_mods {
-                    self.reset_context(false);
+                    self.reset_unknown();
+                    return EngineDecision {
+                        inject_shift: false,
+                    };
+                }
+                if was_select_all {
+                    self.reset_confirmed_start(false);
+                    self.push_history(' ');
                     return EngineDecision {
                         inject_shift: false,
                     };
@@ -243,7 +346,7 @@ impl AutoCapsEngine {
             }
             KeyEventInput::Tab { has_non_shift_mods } => {
                 if has_non_shift_mods {
-                    self.reset_context(false);
+                    self.reset_unknown();
                     return EngineDecision {
                         inject_shift: false,
                     };
@@ -251,7 +354,7 @@ impl AutoCapsEngine {
                 let should_cap = self.settings.capitalize_after_sentence
                     && self.sentence_ended
                     && self.should_capitalize_after_boundary();
-                self.reset_context(should_cap);
+                self.reset_confirmed_start(should_cap);
                 EngineDecision {
                     inject_shift: false,
                 }
@@ -265,15 +368,14 @@ impl AutoCapsEngine {
                 has_non_shift_mods,
             } => {
                 if has_non_shift_mods {
-                    self.reset_context(false);
+                    self.reset_unknown();
                     return EngineDecision {
                         inject_shift: false,
                     };
                 }
 
                 if self.just_selected_all {
-                    self.just_selected_all = false;
-                    self.capitalize_next = self.settings.capitalize_after_sentence;
+                    self.reset_confirmed_start(self.settings.capitalize_after_sentence);
                 }
 
                 // Decide if we inject Shift before updating history.
@@ -346,11 +448,57 @@ impl AutoCapsEngine {
         }
     }
 
+    fn pop_word_backwards(&mut self) {
+        if self.history.is_empty() {
+            self.sentence_ended = false;
+            self.sentence_ended_ellipsis = false;
+            self.capitalize_next = match self.origin {
+                BufferOrigin::ConfirmedStart => self.confirmed_start_cap,
+                BufferOrigin::Unknown => false,
+            };
+            return;
+        }
+
+        let mut last_popped: Option<HistoryItem> = None;
+
+        // 1. Delete trailing whitespace first (standard Ctrl+Backspace behavior).
+        while self
+            .history
+            .back()
+            .is_some_and(|item| item.ch.is_whitespace())
+        {
+            last_popped = self.history.pop_back();
+        }
+
+        // 2. Delete contiguous word characters or contiguous punctuation.
+        if let Some(tail) = self.history.back() {
+            let deleting_word = is_word_char(tail.ch);
+            while let Some(item) = self.history.back() {
+                if item.ch.is_whitespace() || is_word_char(item.ch) != deleting_word {
+                    break;
+                }
+                last_popped = self.history.pop_back();
+            }
+        }
+
+        if self.history.is_empty() && self.origin == BufferOrigin::ConfirmedStart {
+            self.capitalize_next = self.confirmed_start_cap;
+            self.sentence_ended = false;
+            self.sentence_ended_ellipsis = false;
+        } else if let Some(prev) = last_popped {
+            self.capitalize_next = prev.prev_capitalize_next;
+            self.sentence_ended = prev.prev_sentence_ended;
+            self.sentence_ended_ellipsis = prev.prev_sentence_ended_ellipsis;
+        }
+    }
+
     fn push_history(&mut self, ch: char) {
         if self.history.len() >= MAX_HISTORY {
-            self.history.remove(0);
+            self.history.pop_front();
+            // Evicting the earliest character means history no longer reaches the start of text.
+            self.origin = BufferOrigin::Unknown;
         }
-        self.history.push(HistoryItem {
+        self.history.push_back(HistoryItem {
             ch,
             prev_capitalize_next: self.capitalize_next,
             prev_sentence_ended: self.sentence_ended,
@@ -367,7 +515,7 @@ impl AutoCapsEngine {
 
     fn trailing_is_sentence_prefix(&self) -> bool {
         matches!(
-            self.history.last().map(|h| h.ch),
+            self.history.back().map(|h| h.ch),
             Some('-' | '—' | '–' | '•' | '*')
         )
     }
@@ -377,10 +525,11 @@ impl AutoCapsEngine {
         if self.history.len() <= 1 {
             return String::new();
         }
-        let slice = &self.history[..self.history.len() - 1];
-        let mut chars: Vec<char> = slice
+        let mut chars: Vec<char> = self
+            .history
             .iter()
             .rev()
+            .skip(1)
             .take_while(|item| !item.ch.is_whitespace())
             .map(|item| item.ch)
             .collect();
@@ -451,9 +600,9 @@ impl AutoCapsEngine {
         if cleaned.contains('.') {
             let parts: Vec<&str> = cleaned.split('.').collect();
             if parts.len() >= 2
-                && parts
-                    .iter()
-                    .all(|p| !p.is_empty() && p.chars().count() <= 3 && p.chars().all(|c| c.is_alphabetic()))
+                && parts.iter().all(|p| {
+                    !p.is_empty() && p.chars().count() <= 3 && p.chars().all(|c| c.is_alphabetic())
+                })
             {
                 return true;
             }
@@ -461,6 +610,10 @@ impl AutoCapsEngine {
 
         false
     }
+}
+
+fn is_word_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_'
 }
 
 fn is_sentence_terminator(ch: char) -> bool {
@@ -478,17 +631,13 @@ fn is_opening_enclosure_or_dash(ch: char) -> bool {
 /// Checks if the token BEFORE a punctuation char already indicates a URL, path, or email.
 fn looks_like_url_or_email_prefix(token_prefix: &str) -> bool {
     let lower = token_prefix.to_lowercase();
-    if lower.contains("://")
+    lower.contains("://")
         || lower.starts_with("www.")
         || lower.starts_with("mailto:")
         || lower.contains('@')
         || lower.contains('/')
         || lower.contains('=')
         || lower.contains('&')
-    {
-        return true;
-    }
-    false
 }
 
 /// Checks if a completed token (with trailing punctuation) looks like a URL, file path, or email.
@@ -503,8 +652,6 @@ fn looks_like_url_or_email_token(token: &str) -> bool {
     {
         return true;
     }
-    // Note: an email like `user@example.com.` ends with a sentence period after TLD,
-    // whereas `user@example.` has only a dot right after domain label.
     if lower.contains('@') && lower.ends_with('?') {
         return true;
     }
@@ -516,7 +663,10 @@ fn looks_like_multi_dot_number(stem: &str) -> bool {
     if !stem.contains('.') {
         return false;
     }
-    let clean = stem.strip_prefix('v').or_else(|| stem.strip_prefix('V')).unwrap_or(stem);
+    let clean = stem
+        .strip_prefix('v')
+        .or_else(|| stem.strip_prefix('V'))
+        .unwrap_or(stem);
     clean
         .split('.')
         .all(|seg| !seg.is_empty() && seg.chars().all(|c| c.is_ascii_digit()))
@@ -550,6 +700,7 @@ mod tests {
                 out.push('\t');
             } else if ch == '\x08' {
                 engine.process_key(KeyEventInput::Backspace {
+                    ctrl_word: false,
                     has_non_shift_mods: false,
                 });
                 out.pop();
@@ -578,6 +729,19 @@ mod tests {
             }
         }
         out
+    }
+
+    fn type_char(engine: &mut AutoCapsEngine, ch: char) -> EngineDecision {
+        let is_alpha = ch.is_alphabetic();
+        let is_lower = ch.is_lowercase();
+        engine.process_key(KeyEventInput::Char {
+            unshifted_char: Some(ch),
+            effective_char: Some(ch),
+            can_auto_capitalize: is_alpha && is_lower,
+            shift_held: false,
+            caps_lock: false,
+            has_non_shift_mods: false,
+        })
     }
 
     #[test]
@@ -635,19 +799,149 @@ mod tests {
     #[test]
     fn backspace_restores_capitalization() {
         let mut engine = default_engine();
-        // Deleting space after '!' cancels pending capitalization
         let res_one_bs = simulate_text(&mut engine, "п\x08привет! \x08, как дела");
         assert_eq!(res_one_bs, "Привет!, как дела");
 
-        // Deleting both space and '!' also cancels capitalization
         let mut engine_two = default_engine();
         let res_two_bs = simulate_text(&mut engine_two, "п\x08привет! \x08\x08, как дела");
         assert_eq!(res_two_bs, "Привет, как дела");
 
-        // Deleting the newly capitalized letter after '. ' preserves capitalization for next letter
         let mut engine2 = default_engine();
         let res2 = simulate_text(&mut engine2, "да. к\x08как");
         assert_eq!(res2, "Да. Как");
+    }
+
+    #[test]
+    fn full_backspace_delete_and_extra_backspaces_in_empty_field() {
+        let mut engine = default_engine();
+        assert_eq!(simulate_text(&mut engine, "привет"), "Привет");
+        // Delete all 6 characters + press Backspace 8 extra times while field is empty
+        for _ in 0..14 {
+            engine.process_key(KeyEventInput::Backspace {
+                ctrl_word: false,
+                has_non_shift_mods: false,
+            });
+        }
+        assert!(engine.is_capitalize_next());
+        assert_eq!(simulate_text(&mut engine, "заново"), "Заново");
+    }
+
+    #[test]
+    fn held_backspace_repeat_recovers_confirmed_start() {
+        let mut engine = default_engine();
+        assert_eq!(simulate_text(&mut engine, "длинный текст для удаления"), "Длинный текст для удаления");
+        // Simulate 1 initial Backspace + 40 auto-repeats while holding Backspace
+        engine.process_key(KeyEventInput::Backspace {
+            ctrl_word: false,
+            has_non_shift_mods: false,
+        });
+        engine.process_backspace_repeat(40);
+        assert!(engine.is_capitalize_next());
+        assert_eq!(simulate_text(&mut engine, "привет"), "Привет");
+    }
+
+    #[test]
+    fn ctrl_a_plus_delete_cut_and_replace_selection() {
+        let mut engine = default_engine();
+        simulate_text(&mut engine, "первый текст");
+
+        // Ctrl+A + Delete
+        engine.process_key(KeyEventInput::SelectAll);
+        engine.process_key(KeyEventInput::Delete {
+            has_non_shift_mods: false,
+        });
+        assert!(engine.is_capitalize_next());
+        assert_eq!(simulate_text(&mut engine, "второй"), "Второй");
+
+        // Ctrl+A + Cut (Ctrl+X)
+        engine.process_key(KeyEventInput::SelectAll);
+        engine.process_key(KeyEventInput::Cut);
+        assert!(engine.is_capitalize_next());
+        assert_eq!(simulate_text(&mut engine, "третий"), "Третий");
+
+        // Ctrl+A + direct typing replaces whole text and capitalizes first letter
+        engine.process_key(KeyEventInput::SelectAll);
+        let d = type_char(&mut engine, 'ч');
+        assert!(d.inject_shift);
+    }
+
+    #[test]
+    fn ctrl_a_then_escape_keeps_unknown_context() {
+        let mut engine = default_engine();
+        simulate_text(&mut engine, "существующий текст");
+        engine.process_key(KeyEventInput::SelectAll);
+        engine.process_key(KeyEventInput::Escape);
+        // Selection canceled without deleting text -> must NOT blindly capitalize mid-text
+        assert!(!engine.is_capitalize_next());
+    }
+
+    #[test]
+    fn ctrl_backspace_deletes_word_and_preserves_boundaries() {
+        let mut engine = default_engine();
+        assert_eq!(simulate_text(&mut engine, "привет! как"), "Привет! Как");
+
+        // Delete "Как" via Ctrl+Backspace -> back to "Привет! "
+        engine.process_key(KeyEventInput::Backspace {
+            ctrl_word: true,
+            has_non_shift_mods: false,
+        });
+        assert!(engine.is_capitalize_next());
+        assert_eq!(simulate_text(&mut engine, "дела"), "Дела");
+
+        // Delete "Дела", then delete "!" and "Привет" via Ctrl+Backspace
+        engine.process_key(KeyEventInput::Backspace {
+            ctrl_word: true,
+            has_non_shift_mods: false,
+        });
+        engine.process_key(KeyEventInput::Backspace {
+            ctrl_word: true,
+            has_non_shift_mods: false,
+        });
+        engine.process_key(KeyEventInput::Backspace {
+            ctrl_word: true,
+            has_non_shift_mods: false,
+        });
+        assert!(engine.is_capitalize_next());
+        assert_eq!(simulate_text(&mut engine, "начало"), "Начало");
+    }
+
+    #[test]
+    fn multiple_type_and_delete_cycles_without_focus_change() {
+        let mut engine = default_engine();
+        for _ in 0..5 {
+            assert_eq!(simulate_text(&mut engine, "привет мир"), "Привет мир");
+            engine.process_backspace_repeat(15);
+            assert!(engine.is_capitalize_next());
+        }
+        assert_eq!(simulate_text(&mut engine, "финал"), "Финал");
+    }
+
+    #[test]
+    fn unknown_context_after_navigation_stays_lowercase_on_backspace() {
+        let mut engine = default_engine();
+        simulate_text(&mut engine, "привет мир");
+        engine.process_key(KeyEventInput::Navigation);
+        // Pressing Backspace after arrow navigation must NOT fabricate a ConfirmedStart
+        for _ in 0..5 {
+            engine.process_key(KeyEventInput::Backspace {
+                ctrl_word: false,
+                has_non_shift_mods: false,
+            });
+        }
+        assert!(!engine.is_capitalize_next());
+        assert!(!type_char(&mut engine, 'а').inject_shift);
+    }
+
+    #[test]
+    fn max_history_overflow_marks_origin_unknown() {
+        let mut engine = default_engine();
+        let long_text = "a".repeat(MAX_HISTORY + 50);
+        let out = simulate_text(&mut engine, &long_text);
+        assert!(out.starts_with('A'));
+
+        // Deleting all buffered history after overflow cannot prove cursor reached index 0
+        engine.process_backspace_repeat(MAX_HISTORY + 50);
+        assert!(!engine.is_capitalize_next());
     }
 
     #[test]
@@ -660,7 +954,6 @@ mod tests {
     #[test]
     fn manual_shift_and_capslock_do_not_inject_shift() {
         let mut engine = default_engine();
-        // CapsLock ON: never inject Shift
         let d = engine.process_key(KeyEventInput::Char {
             unshifted_char: Some('a'),
             effective_char: Some('A'),
@@ -671,8 +964,7 @@ mod tests {
         });
         assert!(!d.inject_shift);
 
-        // Manual Shift held: never inject extra Shift
-        engine.reset_context(true);
+        engine.reset_confirmed_start(true);
         let d2 = engine.process_key(KeyEventInput::Char {
             unshifted_char: Some('a'),
             effective_char: Some('A'),
@@ -689,15 +981,7 @@ mod tests {
     fn navigation_resets_capitalize_next() {
         let mut engine = default_engine();
         engine.process_key(KeyEventInput::Navigation);
-        let d = engine.process_key(KeyEventInput::Char {
-            unshifted_char: Some('a'),
-            effective_char: Some('a'),
-            can_auto_capitalize: true,
-            shift_held: false,
-            caps_lock: false,
-            has_non_shift_mods: false,
-        });
-        assert!(!d.inject_shift);
+        assert!(!type_char(&mut engine, 'a').inject_shift);
     }
 
     #[test]
@@ -715,28 +999,13 @@ mod tests {
     fn escape_preserves_sentence_start_and_select_all_recapitalizes() {
         let mut engine = default_engine();
         engine.process_key(KeyEventInput::Escape);
-        let d = engine.process_key(KeyEventInput::Char {
-            unshifted_char: Some('п'),
-            effective_char: Some('п'),
-            can_auto_capitalize: true,
-            shift_held: false,
-            caps_lock: false,
-            has_non_shift_mods: false,
-        });
-        assert!(d.inject_shift);
+        assert!(type_char(&mut engine, 'п').inject_shift);
 
         engine.process_key(KeyEventInput::SelectAll);
         engine.process_key(KeyEventInput::Backspace {
+            ctrl_word: false,
             has_non_shift_mods: false,
         });
-        let d2 = engine.process_key(KeyEventInput::Char {
-            unshifted_char: Some('п'),
-            effective_char: Some('п'),
-            can_auto_capitalize: true,
-            shift_held: false,
-            caps_lock: false,
-            has_non_shift_mods: false,
-        });
-        assert!(d2.inject_shift);
+        assert!(type_char(&mut engine, 'п').inject_shift);
     }
 }

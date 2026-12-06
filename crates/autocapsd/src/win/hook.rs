@@ -9,7 +9,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MAPVK_VK_TO_VSC, VIRTUAL_KEY, VK_A, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_DELETE, VK_DOWN,
     VK_END, VK_ESCAPE, VK_HOME, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU,
     VK_NEXT, VK_NUMLOCK, VK_PRIOR, VK_RCONTROL, VK_RETURN, VK_RIGHT, VK_RMENU, VK_RSHIFT,
-    VK_RWIN, VK_SCROLL, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+    VK_RWIN, VK_SCROLL, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP, VK_X,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetForegroundWindow, GetWindowThreadProcessId, PostMessageW,
@@ -381,15 +381,23 @@ fn classify_win_key(
     if ctrl_only && vk == VK_A && !shift_held {
         return KeyEventInput::SelectAll;
     }
+    if ctrl_only && vk == VK_X && !shift_held {
+        return KeyEventInput::Cut;
+    }
 
     match vk {
         VK_RETURN => KeyEventInput::Enter { has_non_shift_mods },
         VK_SPACE => KeyEventInput::Space { has_non_shift_mods },
         VK_TAB => KeyEventInput::Tab { has_non_shift_mods },
-        VK_BACK => KeyEventInput::Backspace { has_non_shift_mods },
+        VK_BACK => KeyEventInput::Backspace {
+            ctrl_word: ctrl_only && !shift_held,
+            has_non_shift_mods: has_non_shift_mods && !(ctrl_only && !shift_held),
+        },
+        VK_DELETE => KeyEventInput::Delete { has_non_shift_mods },
         VK_ESCAPE => KeyEventInput::Escape,
-        VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN | VK_HOME | VK_END | VK_PRIOR | VK_NEXT
-        | VK_DELETE => KeyEventInput::Navigation,
+        VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN | VK_HOME | VK_END | VK_PRIOR | VK_NEXT => {
+            KeyEventInput::Navigation
+        }
         _ => {
             let unshifted = to_unicode_pure(vk, scan, false, hkl);
             let shifted = to_unicode_pure(vk, scan, true, hkl);
