@@ -25,6 +25,8 @@ ksni.workspace = true
 libc.workspace = true
 nix.workspace = true
 udev.workspace = true
+wayland-client = "0.31"
+wayland-protocols-misc = { version = "0.3", features = ["client"] }
 xkbcommon.workspace = true
 zbus.workspace = true
 
@@ -32,6 +34,7 @@ zbus.workspace = true
 windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_Networking_WinHttp",
     "Win32_Security",
     "Win32_System_LibraryLoader",
     "Win32_System_Pipes",

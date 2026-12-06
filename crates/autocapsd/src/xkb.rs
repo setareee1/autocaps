@@ -338,4 +338,36 @@ mod tests {
             }
         );
     }
+
+    #[test]
+    fn xkb_detects_double_quotes_in_both_us_and_ru_layouts() {
+        let mut mapper = XkbMapper::new(RmlvoConfig {
+            model: "pc105".into(),
+            layout: "us, ru".into(),
+            options: "grp:alt_shift_toggle".into(),
+            ..Default::default()
+        })
+        .expect("keymap compiles with space after comma");
+
+        // Layout 0 (US): Shift + KEY_APOSTROPHE -> '"'
+        mapper.set_layout_index(0);
+        if let KeyEventInput::Char { effective_char, .. } =
+            mapper.classify_key(KeyCode::KEY_APOSTROPHE, true, false, false, false, false)
+        {
+            assert_eq!(effective_char, Some('"'));
+        } else {
+            panic!("expected Char for US quote");
+        }
+
+        // Layout 1 (RU): Shift + KEY_2 -> '"'
+        mapper.set_layout_index(1);
+        assert!(mapper.active_layout_name().to_lowercase().contains("rus"));
+        if let KeyEventInput::Char { effective_char, .. } =
+            mapper.classify_key(KeyCode::KEY_2, true, false, false, false, false)
+        {
+            assert_eq!(effective_char, Some('"'));
+        } else {
+            panic!("expected Char for RU quote");
+        }
+    }
 }

@@ -1,6 +1,7 @@
+use crate::wayland_vk::WaylandVirtualKeyboard;
 use crate::xkb::{is_modifier_key, XkbMapper};
 use anyhow::Context;
-use autocaps_core::{AutoCapsEngine, Config, KeyEventInput};
+use autocaps_core::{AutoCapsEngine, Config, KeyEventInput, TextReplacement};
 use evdev::uinput::VirtualDevice;
 use evdev::{AttributeSet, BusType, EventStream, InputEvent, InputId, KeyCode, KeyEvent};
 use nix::fcntl::{fcntl, FcntlArg, OFlag};
@@ -121,6 +122,34 @@ impl VirtualOutput {
         self.synthetic_shift_for_key = Some(key);
     }
 
+    fn tap_key(&mut self, key: KeyCode) {
+        self.emit_key(key, 1);
+        self.emit_key(key, 0);
+    }
+
+    fn emit_unicode_ctrl_shift_u(&mut self, text: &str, phys_shift_held: bool) {
+        if phys_shift_held {
+            self.emit_key(KeyCode::KEY_LEFTSHIFT, 0);
+        }
+        for ch in text.chars() {
+            let hex = format!("{:x}", ch as u32);
+            self.emit_key(KeyCode::KEY_LEFTCTRL, 1);
+            self.emit_key(KeyCode::KEY_LEFTSHIFT, 1);
+            self.tap_key(KeyCode::KEY_U);
+            self.emit_key(KeyCode::KEY_LEFTSHIFT, 0);
+            self.emit_key(KeyCode::KEY_LEFTCTRL, 0);
+            for nibble in hex.chars() {
+                if let Some(kc) = hex_char_to_evdev(nibble) {
+                    self.tap_key(kc);
+                }
+            }
+            self.tap_key(KeyCode::KEY_ENTER);
+        }
+        if phys_shift_held {
+            self.emit_key(KeyCode::KEY_LEFTSHIFT, 1);
+        }
+    }
+
     fn release_all(&mut self) {
         self.synthetic_shift_for_key = None;
         let mut to_release: Vec<u16> = self.held_keys.drain().collect();
@@ -169,8 +198,10 @@ struct BackspaceHold {
 /// Shared runtime state owned by the single-threaded input task.
 pub struct InputRuntime {
     virtual_out: VirtualOutput,
+    wayland_vk: WaylandVirtualKeyboard,
     grabbed: HashMap<PathBuf, GrabbedDeviceHandle>,
     phys_key_counts: HashMap<u16, usize>,
+    suppressed_keys: HashSet<u16>,
     caps_lock: bool,
     repeat_delay_ms: u64,
     repeat_rate_hz: u64,
@@ -185,11 +216,14 @@ pub struct InputRuntime {
 impl InputRuntime {
     pub fn new(status_tx: mpsc::UnboundedSender<InputStatusEvent>) -> anyhow::Result<Self> {
         let virtual_out = VirtualOutput::new()?;
+        let wayland_vk = WaylandVirtualKeyboard::new();
         let (dev_msg_tx, dev_msg_rx) = mpsc::unbounded_channel();
         Ok(Self {
             virtual_out,
+            wayland_vk,
             grabbed: HashMap::new(),
             phys_key_counts: HashMap::new(),
+            suppressed_keys: HashSet::new(),
             caps_lock: false,
             repeat_delay_ms: 600,
             repeat_rate_hz: 25,
@@ -519,6 +553,9 @@ impl InputRuntime {
                 }
 
                 // Pass through releases, repeats, modifiers, disabled state, or excluded apps untouched
+                if value == 0 && self.suppressed_keys.remove(&code) {
+                    return;
+                }
                 if value != 1
                     || is_modifier_key(key)
                     || !config.general.enabled
@@ -559,14 +596,168 @@ impl InputRuntime {
                     self.caps_lock,
                     has_non_shift_mods,
                 );
-                let decision = engine.process_key(classified);
+                let decision = engine.process_key_with_code(classified, code);
 
-                if decision.inject_shift && !shift_held && !self.caps_lock {
+                if crate::is_diag_enabled() {
+                    let event_kind = classify_diag_key_kind(&classified);
+                    if let Some(ref rep) = decision.replacement {
+                        info!(
+                            "DIAG key={} layout='{}' -> replacement(backspaces={}, len_chars={}, suppress={}, caps_off={})",
+                            event_kind,
+                            xkb.active_layout_name(),
+                            rep.backspaces,
+                            rep.insert_text.chars().count(),
+                            rep.suppress_current_key,
+                            rep.turn_off_caps_lock
+                        );
+                    } else if decision.inject_shift {
+                        info!(
+                            "DIAG key={} layout='{}' -> inject_shift=true",
+                            event_kind,
+                            xkb.active_layout_name()
+                        );
+                    } else if event_kind == "QuoteCandidate" || event_kind == "Dash" || event_kind == "Dot" {
+                        info!(
+                            "DIAG key={} layout='{}' -> pass (quotes={}, em_dash={}, ellipsis={})",
+                            event_kind,
+                            xkb.active_layout_name(),
+                            config.smart_input.typographic_quotes,
+                            config.smart_input.em_dash,
+                            config.smart_input.typographic_ellipsis
+                        );
+                    }
+                }
+
+                if let Some(rep) = decision.replacement {
+                    self.apply_replacement(rep, key, value, shift_held);
+                } else if decision.inject_shift && !shift_held && !self.caps_lock {
                     self.virtual_out.emit_capitalized_key_down(key);
                 } else {
                     self.virtual_out.emit_key(key, value);
                 }
             }
+        }
+    }
+
+    fn release_phys_shifts_on_virtual(&mut self) -> (bool, bool) {
+        let l = self.virtual_out.held_keys.contains(&KeyCode::KEY_LEFTSHIFT.code());
+        let r = self.virtual_out.held_keys.contains(&KeyCode::KEY_RIGHTSHIFT.code());
+        if l {
+            self.virtual_out.emit_key(KeyCode::KEY_LEFTSHIFT, 0);
+        }
+        if r {
+            self.virtual_out.emit_key(KeyCode::KEY_RIGHTSHIFT, 0);
+        }
+        (l, r)
+    }
+
+    fn restore_phys_shifts_on_virtual(&mut self, held: (bool, bool)) {
+        if held.0 && self.is_key_held(KeyCode::KEY_LEFTSHIFT) {
+            self.virtual_out.emit_key(KeyCode::KEY_LEFTSHIFT, 1);
+        }
+        if held.1 && self.is_key_held(KeyCode::KEY_RIGHTSHIFT) {
+            self.virtual_out.emit_key(KeyCode::KEY_RIGHTSHIFT, 1);
+        }
+    }
+
+    fn apply_replacement(
+        &mut self,
+        rep: TextReplacement,
+        key: KeyCode,
+        value: i32,
+        phys_shift_held: bool,
+    ) {
+        self.virtual_out.release_synthetic_shift_if_active(phys_shift_held);
+
+        if rep.turn_off_caps_lock {
+            let shifted_state = self.release_phys_shifts_on_virtual();
+            for _ in 0..rep.backspaces {
+                self.virtual_out.tap_key(KeyCode::KEY_BACKSPACE);
+            }
+            self.virtual_out.tap_key(KeyCode::KEY_CAPSLOCK);
+            self.caps_lock = false;
+
+            if !rep.replay_key_codes.is_empty()
+                && rep.replay_key_codes.iter().all(|&c| c != 0)
+            {
+                for (idx, &raw_code) in rep.replay_key_codes.iter().enumerate() {
+                    let kc = KeyCode(raw_code);
+                    if idx == 0 {
+                        self.virtual_out.emit_key(KeyCode::KEY_LEFTSHIFT, 1);
+                        self.virtual_out.tap_key(kc);
+                        self.virtual_out.emit_key(KeyCode::KEY_LEFTSHIFT, 0);
+                    } else {
+                        self.virtual_out.tap_key(kc);
+                    }
+                }
+            } else if self.wayland_vk.is_available() {
+                let _ = self
+                    .wayland_vk
+                    .emit_backspaces_and_text(0, &rep.insert_text, false);
+            }
+
+            self.restore_phys_shifts_on_virtual(shifted_state);
+
+            if rep.suppress_current_key {
+                self.suppressed_keys.insert(key.code());
+            } else {
+                self.virtual_out.emit_key(key, value);
+            }
+            return;
+        }
+
+        // Typographic replacement (`«»„“”‘’`, `—`, `…`)
+        // Temporarily release any held Shift on uinput so the Wayland client / BackSpace
+        // never receives Shift+Unicode or Shift+BackSpace.
+        let shifted_state = self.release_phys_shifts_on_virtual();
+        let vk_ok = self
+            .wayland_vk
+            .emit_backspaces_and_text(rep.backspaces, &rep.insert_text, false);
+
+        if crate::is_diag_enabled() {
+            info!(
+                "DIAG backend=zwp_virtual_keyboard_v1 ok={} backspaces={} suppress={}",
+                vk_ok, rep.backspaces, rep.suppress_current_key
+            );
+        }
+
+        if vk_ok {
+            self.restore_phys_shifts_on_virtual(shifted_state);
+            if rep.suppress_current_key {
+                self.suppressed_keys.insert(key.code());
+            } else {
+                self.virtual_out.emit_key(key, value);
+            }
+            return;
+        }
+
+        // Fallback when zwp_virtual_keyboard_v1 is unavailable: Ctrl+Shift+U works reliably ONLY
+        // when an active IBus/fcitx5/GTK IM handles Unicode hex entry; otherwise do not swallow keys.
+        if has_reliable_unicode_im_fallback() {
+            for _ in 0..rep.backspaces {
+                self.virtual_out.tap_key(KeyCode::KEY_BACKSPACE);
+            }
+            self.virtual_out
+                .emit_unicode_ctrl_shift_u(&rep.insert_text, false);
+            self.restore_phys_shifts_on_virtual(shifted_state);
+            if crate::is_diag_enabled() {
+                info!(
+                    "DIAG backend=ctrl_shift_u_fallback ok=true backspaces={} suppress={}",
+                    rep.backspaces, rep.suppress_current_key
+                );
+            }
+            if rep.suppress_current_key {
+                self.suppressed_keys.insert(key.code());
+            } else {
+                self.virtual_out.emit_key(key, value);
+            }
+        } else {
+            self.restore_phys_shifts_on_virtual(shifted_state);
+            warn!(
+                "Unicode replacement skipped: zwp_virtual_keyboard_v1 unavailable and no IBus/Fcitx IM detected; passing original key through"
+            );
+            // Undo engine's tentative replacement if we couldn't replace `"` (only needed when 0 backspaces & suppressed)
+            self.virtual_out.emit_key(key, value);
         }
     }
 
@@ -607,6 +798,64 @@ fn compute_compositor_repeats(elapsed_ms: u64, delay_ms: u64, rate_hz: u64) -> u
         return 0;
     }
     (1 + ((elapsed_ms - delay_ms) * rate_hz) / 1000) as usize
+}
+
+fn hex_char_to_evdev(c: char) -> Option<KeyCode> {
+    Some(match c {
+        '0' => KeyCode::KEY_0,
+        '1' => KeyCode::KEY_1,
+        '2' => KeyCode::KEY_2,
+        '3' => KeyCode::KEY_3,
+        '4' => KeyCode::KEY_4,
+        '5' => KeyCode::KEY_5,
+        '6' => KeyCode::KEY_6,
+        '7' => KeyCode::KEY_7,
+        '8' => KeyCode::KEY_8,
+        '9' => KeyCode::KEY_9,
+        'a' | 'A' => KeyCode::KEY_A,
+        'b' | 'B' => KeyCode::KEY_B,
+        'c' | 'C' => KeyCode::KEY_C,
+        'd' | 'D' => KeyCode::KEY_D,
+        'e' | 'E' => KeyCode::KEY_E,
+        'f' | 'F' => KeyCode::KEY_F,
+        _ => return None,
+    })
+}
+
+fn has_reliable_unicode_im_fallback() -> bool {
+    let im = std::env::var("GTK_IM_MODULE")
+        .or_else(|_| std::env::var("QT_IM_MODULE"))
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    im.contains("ibus") || im.contains("fcitx")
+}
+
+fn classify_diag_key_kind(k: &KeyEventInput) -> &'static str {
+    match k {
+        KeyEventInput::Char { effective_char, .. } => match effective_char {
+            Some('"') => "QuoteCandidate",
+            Some('-') => "Dash",
+            Some('.') => "Dot",
+            Some(c) if c.is_alphabetic() => {
+                if c.is_uppercase() {
+                    "AlphaUpper"
+                } else {
+                    "AlphaLower"
+                }
+            }
+            Some(_) => "Symbol",
+            None => "NonChar",
+        },
+        KeyEventInput::Space { .. } => "Space",
+        KeyEventInput::Enter { .. } => "Enter",
+        KeyEventInput::Backspace { .. } => "Backspace",
+        KeyEventInput::Tab { .. } => "Tab",
+        KeyEventInput::Delete { .. } => "Delete",
+        KeyEventInput::SelectAll => "SelectAll",
+        KeyEventInput::Cut => "Cut",
+        KeyEventInput::Escape => "Escape",
+        KeyEventInput::Navigation => "Navigation",
+    }
 }
 
 #[cfg(test)]

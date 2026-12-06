@@ -4,6 +4,27 @@ All notable changes to **AutoCaps** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-07
+
+### Added
+- **Smart Input features (disabled by default, individual toggles in `[smart_input]` and Qt6 GUI, respecting all app exclusions)**:
+  - **Accidental Caps Lock correction (`fix_accidental_caps_lock`)**: fixes `пРИВЕТ` → `Привет` and `hELLO` → `Hello` across Russian and English layouts, automatically turns off Caps Lock, and leaves intentional all-caps words (`NASA`, `ТЮЗ`), abbreviations, camelCase identifiers, and shortcuts untouched.
+  - **Typographic quotes (`typographic_quotes`)**: layout-aware replacement (`"Привет"` → `«Привет»` on Russian layout, `"Hello"` → `“Hello”` on English layout) with stack-based open/close detection, nested quote support (`«Привет, „мир“!»` / `“Hello, ‘world’!”`), Backspace undo sync, and escape/URL/inch guards.
+  - **Em-dash (`em_dash`)**: converts `--` in prose (`foo -- bar` → `foo — bar`, `слово--слово` → `слово—слово`, `-- Привет` → `— Привет`) without breaking CLI flags (`--help`, `--amend`), code increments/separators (`---`, `<!--`), or URLs.
+  - **Typographic ellipsis (`typographic_ellipsis`)**: replaces `...` with `…` while preserving compatibility with `capitalize_after_ellipsis`.
+- **Platform Unicode replacement backends**:
+  - **Linux**: `zwp_virtual_keyboard_v1` backend (`wayland-client` / `wayland-protocols-misc`) using NUL-terminated `memfd` XKB keymaps for atomic Unicode replacement, `uinput` key replay and `KEY_CAPSLOCK` toggle, Hyprland IPC device selection filtering (`hl-virtual-keyboard-*`), and safe suppression with `Ctrl+Shift+U` fallback only when an IBus/Fcitx IM is active.
+  - **Windows 10/11**: `SendInput` `KEYEVENTF_UNICODE` + `VK_CAPITAL` atomic injection (momentarily releasing physical `Shift` cleanly during injection and checking `SendInput` count before suppressing the trigger key) protected by `AUTOCAPS_MAGIC` anti-loop marker.
+- **Privacy-safe diagnostic logging (`--diag` / `AUTOCAPS_DIAG=1`)**:
+  - Logs key category, layout, engine decision kind, and backend execution status without ever recording typed characters or user text.
+- **Privacy-respecting Update Checker (`[updates]`)**:
+  - Checks GitHub Releases API at startup and every 24 hours with SemVer 2.0.0 comparison (ignoring drafts and prereleases), using `curl` on Linux and native `WinHTTP` on Windows.
+  - Tray notifications (`org.freedesktop.Notifications` on Linux, `Shell_NotifyIconW` balloon on Windows) and tray menu items ("Check for updates", update download, skip version).
+  - Ability to skip specific versions, disable automatic network checks completely, and open only verified official GitHub Releases URLs.
+- **Qt6 GUI (`autocaps-gui`) & Config Compatibility**:
+  - Added **Smart Input** and **Updates** tabs with live RU/EN localization, System/Light/Dark themes, and instant persistence.
+  - Backwards-compatible loading of `v0.1.0` `config.toml` files without losing existing settings.
+
 ## [0.1.0] - 2026-12-06
 
 ### Added

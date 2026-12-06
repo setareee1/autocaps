@@ -500,6 +500,12 @@ fn print_human_status(s: &DaemonStatus, ru: bool) {
                     s.grabbed_devices.join(", ")
                 }
             );
+            if s.update_available && !s.update_skipped {
+                println!(
+                    "Доступно обновление: v{} ({})",
+                    s.latest_version, s.update_release_url
+                );
+            }
             if !s.last_error.is_empty() {
                 println!("Предупреждение: {}", s.last_error);
             }
@@ -556,6 +562,12 @@ fn print_human_status(s: &DaemonStatus, ru: bool) {
                     s.grabbed_devices.join(", ")
                 }
             );
+            if s.update_available && !s.update_skipped {
+                println!(
+                    "Update available: v{} ({})",
+                    s.latest_version, s.update_release_url
+                );
+            }
             if !s.last_error.is_empty() {
                 println!("Warning: {}", s.last_error);
             }

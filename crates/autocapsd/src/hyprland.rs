@@ -125,23 +125,37 @@ impl HyprClient {
         let raw = self.query_raw("j/devices").await?;
         let parsed: DevicesJson = serde_json::from_str(&raw)?;
 
-        // Prefer AutoCaps's own virtual keyboard if Hyprland sees it, otherwise main keyboard,
-        // otherwise first non-consumer/non-sleep keyboard with a layout.
+        // Prefer AutoCaps's own uinput virtual keyboard if Hyprland sees it (never the
+        // hl-virtual-keyboard-* wrapper used for Unicode injection), otherwise main keyboard,
+        // otherwise first non-consumer/non-sleep physical keyboard with a layout.
+        let is_eligible = |k: &&KeyboardDeviceJson| {
+            !k.name.starts_with("hl-virtual-keyboard-")
+                && !k.active_keymap.eq_ignore_ascii_case("error")
+        };
+
         let selected = parsed
             .keyboards
             .iter()
-            .find(|k| k.name.contains("autocaps"))
-            .or_else(|| parsed.keyboards.iter().find(|k| k.main))
+            .filter(is_eligible)
+            .find(|k| k.name == "autocaps-virtual-keyboard")
             .or_else(|| {
-                parsed.keyboards.iter().find(|k| {
+                parsed
+                    .keyboards
+                    .iter()
+                    .filter(is_eligible)
+                    .find(|k| k.main)
+            })
+            .or_else(|| {
+                parsed.keyboards.iter().filter(is_eligible).find(|k| {
                     !k.layout.trim().is_empty()
                         && !k.name.contains("sleep-button")
                         && !k.name.contains("power-button")
                         && !k.name.contains("consumer-control")
+                        && !k.name.contains("system-control")
                         && !k.name.contains("avrcp")
                 })
             })
-            .or_else(|| parsed.keyboards.first());
+            .or_else(|| parsed.keyboards.iter().find(is_eligible));
 
         let mut rmlvo = RmlvoConfig::default();
         let mut active_idx = 0u32;
@@ -323,6 +337,9 @@ async fn handle_event_line(
             }
         }
         "activelayout" | "configreloaded" => {
+            if event_name == "activelayout" && payload.starts_with("hl-virtual-keyboard-") {
+                return;
+            }
             if let Ok((rmlvo, active_layout_index, active_layout_name, caps_lock)) =
                 client.fetch_keyboard_state().await
             {

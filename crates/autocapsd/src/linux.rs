@@ -1,11 +1,16 @@
 use crate::dbus::{
-    emit_status_changed, run_sleep_monitor, start_dbus_server, DbusCommand, SystemSleepEvent,
+    emit_status_changed, run_sleep_monitor, send_desktop_notification, start_dbus_server,
+    DbusCommand, SystemSleepEvent,
 };
 use crate::hyprland::{run_hyprland_listener, HyprEvent};
 use crate::input::{run_udev_monitor, HotplugEvent, InputRuntime, InputStatusEvent};
 use crate::tray::{AutoCapsTray, TrayAction};
+use crate::updater::{check_github_updates, open_release_url, UpdateCheckOutcome};
 use crate::xkb::{RmlvoConfig, XkbMapper};
-use autocaps_core::{AutoCapsEngine, Config, DaemonStatus, EngineSettings};
+use autocaps_core::{
+    layout_from_name, AutoCapsEngine, Config, DaemonStatus, EngineSettings, Language, SemVer,
+    OFFICIAL_RELEASES_PAGE,
+};
 use ksni::TrayMethods;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::os::unix::process::CommandExt;
@@ -41,6 +46,10 @@ async fn run_daemon() -> anyhow::Result<()> {
         capitalize_after_sentence: config.general.capitalize_after_sentence,
         capitalize_after_enter: config.general.capitalize_after_enter,
         capitalize_on_focus: config.general.capitalize_on_focus,
+        fix_accidental_caps_lock: config.smart_input.fix_accidental_caps_lock,
+        typographic_quotes: config.smart_input.typographic_quotes,
+        em_dash: config.smart_input.em_dash,
+        typographic_ellipsis: config.smart_input.typographic_ellipsis,
         language: config.general.language.as_code().to_string(),
         active_window_class: String::new(),
         active_window_excluded: false,
@@ -50,6 +59,19 @@ async fn run_daemon() -> anyhow::Result<()> {
         grabbed_devices: Vec::new(),
         hyprland_connected: false,
         last_error: String::new(),
+        update_auto_check: config.updates.auto_check,
+        update_available: false,
+        update_skipped: false,
+        latest_version: config.updates.last_known_version.clone(),
+        update_release_url: OFFICIAL_RELEASES_PAGE.to_string(),
+        skipped_version: config.updates.skipped_version.clone(),
+        last_update_check_unix: config.updates.last_check_timestamp,
+        update_check_status: if config.updates.auto_check {
+            String::new()
+        } else {
+            "disabled".to_string()
+        },
+        update_check_error: String::new(),
     };
     let shared_status = Arc::new(RwLock::new(initial_status.clone()));
 
@@ -59,6 +81,7 @@ async fn run_daemon() -> anyhow::Result<()> {
         layout: "us,ru".to_string(),
         ..Default::default()
     })?;
+    engine.set_input_layout(layout_from_name(&xkb.active_layout_name()));
 
     let (input_status_tx, mut input_status_rx) = mpsc::unbounded_channel();
     let mut input_rt = InputRuntime::new(input_status_tx)?;
@@ -114,6 +137,39 @@ async fn run_daemon() -> anyhow::Result<()> {
     let mut grab_active = false;
     let mut last_error = String::new();
     let mut caps_lock = false;
+
+    let mut update_available = false;
+    let mut update_skipped = false;
+    let mut latest_version = config.updates.last_known_version.clone();
+    let mut update_release_url = OFFICIAL_RELEASES_PAGE.to_string();
+    let mut update_check_status = if config.updates.auto_check {
+        String::new()
+    } else {
+        "disabled".to_string()
+    };
+    let mut update_check_error = String::new();
+    let mut update_in_flight = false;
+    let mut notified_version = String::new();
+
+    let (update_tx, mut update_rx) = mpsc::unbounded_channel::<(bool, UpdateCheckOutcome)>();
+    if config.updates.auto_check {
+        update_in_flight = true;
+        update_check_status = "checking".to_string();
+        let tx_boot = update_tx.clone();
+        let cur = env!("CARGO_PKG_VERSION").to_string();
+        let skip = config.updates.skipped_version.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            let outcome = check_github_updates(cur, skip).await;
+            let _ = tx_boot.send((false, outcome));
+        });
+    }
+
+    let interval_secs = u64::from(config.updates.check_interval_hours.max(1)) * 3600;
+    let mut update_interval = tokio::time::interval(Duration::from_secs(interval_secs));
+    update_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // Consume the immediate first tick so startup check handles the boot check cleanly.
+    update_interval.tick().await;
 
     let mut restart_requested = false;
 
@@ -209,6 +265,17 @@ async fn run_daemon() -> anyhow::Result<()> {
                         }
                         caps_lock = cl;
                         input_rt.set_caps_lock(caps_lock);
+                        let layout_kind = layout_from_name(&xkb.active_layout_name());
+                        engine.set_input_layout(layout_kind);
+                        if crate::is_diag_enabled() {
+                            info!(
+                                "DIAG layout_sync idx={} name='{}' resolved={:?} caps_lock={}",
+                                xkb.active_layout_index(),
+                                xkb.active_layout_name(),
+                                layout_kind,
+                                caps_lock
+                            );
+                        }
                         status_dirty = true;
                     }
                     HyprEvent::RepeatConfig { delay_ms, rate_hz } => {
@@ -248,6 +315,12 @@ async fn run_daemon() -> anyhow::Result<()> {
                             &mut active_window_excluded,
                             emergency_paused,
                         ).await;
+                        update_skipped = !latest_version.is_empty()
+                            && !config.updates.skipped_version.is_empty()
+                            && SemVer::parse(&latest_version) == SemVer::parse(&config.updates.skipped_version);
+                        if !config.updates.auto_check && update_check_status.is_empty() {
+                            update_check_status = "disabled".to_string();
+                        }
                         status_dirty = true;
                     }
                 }
@@ -283,6 +356,32 @@ async fn run_daemon() -> anyhow::Result<()> {
                     TrayAction::OpenSettings => {
                         let token = ksni::current_xdg_activation_token();
                         spawn_settings_gui(token.as_deref());
+                    }
+                    TrayAction::CheckUpdates => {
+                        if !update_in_flight {
+                            update_in_flight = true;
+                            update_check_status = "checking".to_string();
+                            update_check_error.clear();
+                            let tx_manual = update_tx.clone();
+                            let cur = env!("CARGO_PKG_VERSION").to_string();
+                            let skip = config.updates.skipped_version.clone();
+                            tokio::spawn(async move {
+                                let outcome = check_github_updates(cur, skip).await;
+                                let _ = tx_manual.send((true, outcome));
+                            });
+                            status_dirty = true;
+                        }
+                    }
+                    TrayAction::DownloadUpdate => {
+                        open_release_url(&update_release_url);
+                    }
+                    TrayAction::SkipUpdate => {
+                        if !latest_version.is_empty() {
+                            config.updates.skipped_version = latest_version.clone();
+                            update_skipped = true;
+                            let _ = config.save();
+                            status_dirty = true;
+                        }
                     }
                     TrayAction::RestartService => {
                         restart_requested = true;
@@ -400,11 +499,98 @@ async fn run_daemon() -> anyhow::Result<()> {
                         spawn_settings_gui(None);
                         let _ = reply.send(true);
                     }
+                    DbusCommand::CheckUpdates(reply) => {
+                        if !update_in_flight {
+                            update_in_flight = true;
+                            update_check_status = "checking".to_string();
+                            update_check_error.clear();
+                            let tx_manual = update_tx.clone();
+                            let cur = env!("CARGO_PKG_VERSION").to_string();
+                            let skip = config.updates.skipped_version.clone();
+                            tokio::spawn(async move {
+                                let outcome = check_github_updates(cur, skip).await;
+                                let _ = tx_manual.send((true, outcome));
+                            });
+                            status_dirty = true;
+                        }
+                        let _ = reply.send(true);
+                    }
+                    DbusCommand::SkipUpdateVersion(ver, reply) => {
+                        config.updates.skipped_version = ver.trim().to_string();
+                        update_skipped = !latest_version.is_empty()
+                            && !config.updates.skipped_version.is_empty()
+                            && SemVer::parse(&latest_version)
+                                == SemVer::parse(&config.updates.skipped_version);
+                        let _ = config.save();
+                        let _ = reply.send(true);
+                        status_dirty = true;
+                    }
                     DbusCommand::Quit(reply) => {
                         let _ = reply.send(true);
                         break;
                     }
                 }
+            }
+            _ = update_interval.tick() => {
+                if config.updates.auto_check && !update_in_flight {
+                    update_in_flight = true;
+                    update_check_status = "checking".to_string();
+                    update_check_error.clear();
+                    let tx_sched = update_tx.clone();
+                    let cur = env!("CARGO_PKG_VERSION").to_string();
+                    let skip = config.updates.skipped_version.clone();
+                    tokio::spawn(async move {
+                        let outcome = check_github_updates(cur, skip).await;
+                        let _ = tx_sched.send((false, outcome));
+                    });
+                    status_dirty = true;
+                }
+            }
+            Some((manual, outcome)) = update_rx.recv() => {
+                update_in_flight = false;
+                config.updates.last_check_timestamp = outcome.checked_at_unix;
+                match outcome.result {
+                    Ok(res) => {
+                        update_available = res.update_available;
+                        update_skipped = res.skipped;
+                        latest_version = res.latest_version.clone();
+                        update_release_url = res.release_url.clone();
+                        update_check_error.clear();
+                        update_check_status = if res.update_available {
+                            if res.skipped {
+                                "skipped".to_string()
+                            } else {
+                                "update_available".to_string()
+                            }
+                        } else {
+                            "up_to_date".to_string()
+                        };
+                        config.updates.last_known_version = res.latest_version.clone();
+                        let _ = config.save();
+
+                        if res.update_available && !res.skipped && (manual || notified_version != res.latest_version) {
+                            notified_version = res.latest_version.clone();
+                            let ru = config.general.language == Language::Ru;
+                            let summary = if ru {
+                                format!("Доступно обновление AutoCaps v{}", res.latest_version)
+                            } else {
+                                format!("AutoCaps v{} is available", res.latest_version)
+                            };
+                            let body = if ru {
+                                "Откройте настройки или меню трея для скачивания со страницы GitHub Releases."
+                            } else {
+                                "Open Settings or the tray menu to download from GitHub Releases."
+                            };
+                            send_desktop_notification(&dbus_conn, &summary, body).await;
+                        }
+                    }
+                    Err(e) => {
+                        update_check_status = "error".to_string();
+                        update_check_error = e;
+                        let _ = config.save();
+                    }
+                }
+                status_dirty = true;
             }
         }
 
@@ -423,6 +609,10 @@ async fn run_daemon() -> anyhow::Result<()> {
                 capitalize_after_sentence: config.general.capitalize_after_sentence,
                 capitalize_after_enter: config.general.capitalize_after_enter,
                 capitalize_on_focus: config.general.capitalize_on_focus,
+                fix_accidental_caps_lock: config.smart_input.fix_accidental_caps_lock,
+                typographic_quotes: config.smart_input.typographic_quotes,
+                em_dash: config.smart_input.em_dash,
+                typographic_ellipsis: config.smart_input.typographic_ellipsis,
                 language: config.general.language.as_code().to_string(),
                 active_window_class: active_window_class.clone(),
                 active_window_excluded,
@@ -432,6 +622,15 @@ async fn run_daemon() -> anyhow::Result<()> {
                 grabbed_devices: grabbed_devices.clone(),
                 hyprland_connected,
                 last_error: last_error.clone(),
+                update_auto_check: config.updates.auto_check,
+                update_available,
+                update_skipped,
+                latest_version: latest_version.clone(),
+                update_release_url: update_release_url.clone(),
+                skipped_version: config.updates.skipped_version.clone(),
+                last_update_check_unix: config.updates.last_check_timestamp,
+                update_check_status: update_check_status.clone(),
+                update_check_error: update_check_error.clone(),
             };
 
             if let Ok(mut guard) = shared_status.write() {
@@ -501,10 +700,15 @@ async fn apply_new_config(
         config.general.grab_virtual_keyboards != new_cfg.general.grab_virtual_keyboards;
     let ungrab_mode_changed =
         config.general.ungrab_when_disabled != new_cfg.general.ungrab_when_disabled;
+    let typing_cfg_changed = config.general != new_cfg.general
+        || config.smart_input != new_cfg.smart_input
+        || config.exclusions != new_cfg.exclusions;
     *config = new_cfg;
     *active_window_excluded = config.is_class_excluded(active_window_class);
     engine.update_settings(EngineSettings::from(&*config));
-    engine.on_window_focus_changed(*active_window_excluded);
+    if typing_cfg_changed {
+        engine.on_window_focus_changed(*active_window_excluded);
+    }
 
     if !emergency_paused && (grab_virt_changed || ungrab_mode_changed) {
         if !config.general.enabled && config.general.ungrab_when_disabled {

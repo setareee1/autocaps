@@ -2,20 +2,25 @@ pub mod hook;
 pub mod pipe;
 pub mod tray;
 
+use crate::updater::{check_github_updates, open_release_url, UpdateCheckOutcome};
 use crate::win::hook::{
     HookRuntime, WM_APP_EMERGENCY_RELEASE, WM_APP_LAYOUT_CHANGED,
 };
 use crate::win::pipe::{run_pipe_server, WinPipeCommand, WM_APP_PIPE_CMD};
 use crate::win::tray::{
-    WinTray, CMD_EMERGENCY_TOGGLE, CMD_EXIT, CMD_OPEN_SETTINGS, CMD_RESTART,
-    CMD_TOGGLE_AFTER_ENTER, CMD_TOGGLE_CURRENT_APP, CMD_TOGGLE_ENABLED, WM_APP_TRAY,
+    WinTray, CMD_CHECK_UPDATES, CMD_DOWNLOAD_UPDATE, CMD_EMERGENCY_TOGGLE, CMD_EXIT,
+    CMD_OPEN_SETTINGS, CMD_RESTART, CMD_SKIP_UPDATE, CMD_TOGGLE_AFTER_ENTER,
+    CMD_TOGGLE_CURRENT_APP, CMD_TOGGLE_ENABLED, WM_APP_TRAY,
 };
-use autocaps_core::{Config, DaemonStatus, PipeRequest, PipeResponse};
+use autocaps_core::{
+    Config, DaemonStatus, PipeRequest, PipeResponse, SemVer, OFFICIAL_RELEASES_PAGE,
+};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Arc, RwLock};
+use std::time::Duration;
 use tokio::sync::{broadcast, mpsc};
 use tracing::{info, warn};
 use windows::core::{PCWSTR, PWSTR};
@@ -41,7 +46,23 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 const WM_APP_CONFIG_CHANGED: u32 = WM_APP + 30;
+const WM_APP_UPDATE_OUTCOME: u32 = WM_APP + 31;
 const HOTKEY_TOGGLE_ID: i32 = 1;
+
+enum WinUpdateTrigger {
+    Check { manual: bool, skipped_version: String },
+}
+
+struct WinUpdateState {
+    available: bool,
+    skipped: bool,
+    latest_version: String,
+    release_url: String,
+    status_text: String,
+    error: String,
+    in_flight: bool,
+    notified_version: String,
+}
 
 struct WinAppState {
     hwnd: HWND,
@@ -51,6 +72,9 @@ struct WinAppState {
     last_error: String,
     tray: WinTray,
     cmd_rx: mpsc::UnboundedReceiver<WinPipeCommand>,
+    update_trigger_tx: mpsc::UnboundedSender<WinUpdateTrigger>,
+    update_outcome_rx: mpsc::UnboundedReceiver<(bool, UpdateCheckOutcome)>,
+    update_state: WinUpdateState,
     latest_status: Arc<RwLock<DaemonStatus>>,
     status_tx: broadcast::Sender<DaemonStatus>,
     restart_requested: bool,
@@ -130,10 +154,33 @@ pub fn run_windows_daemon() -> anyhow::Result<()> {
         )
     };
 
-    let initial_status = build_status(&config, &active_window_class, active_window_excluded, &last_error);
+    let initial_update_state = WinUpdateState {
+        available: false,
+        skipped: false,
+        latest_version: config.updates.last_known_version.clone(),
+        release_url: OFFICIAL_RELEASES_PAGE.to_string(),
+        status_text: if config.updates.auto_check {
+            String::new()
+        } else {
+            "disabled".to_string()
+        },
+        error: String::new(),
+        in_flight: config.updates.auto_check,
+        notified_version: String::new(),
+    };
+    let initial_status = build_status(
+        &config,
+        &active_window_class,
+        active_window_excluded,
+        &last_error,
+        &initial_update_state,
+    );
     let latest_status = Arc::new(RwLock::new(initial_status.clone()));
     let (status_tx, _) = broadcast::channel(32);
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+    let (update_trigger_tx, mut update_trigger_rx) = mpsc::unbounded_channel::<WinUpdateTrigger>();
+    let (update_outcome_tx, update_outcome_rx) =
+        mpsc::unbounded_channel::<(bool, UpdateCheckOutcome)>();
 
     let tray = WinTray::new(hwnd, &initial_status, config.general.language);
 
@@ -146,16 +193,22 @@ pub fn run_windows_daemon() -> anyhow::Result<()> {
             last_error,
             tray,
             cmd_rx,
+            update_trigger_tx,
+            update_outcome_rx,
+            update_state: initial_update_state,
             latest_status: latest_status.clone(),
             status_tx: status_tx.clone(),
             restart_requested: false,
         });
     });
 
-    // Background Tokio runtime for Named Pipe IPC + config file watching
+    // Background Tokio runtime for Named Pipe IPC, config file watching, and periodic update checks
     let hwnd_raw = hwnd.0 as isize;
     let latest_for_pipe = latest_status.clone();
     let status_for_pipe = status_tx.clone();
+    let auto_check_boot = config.updates.auto_check;
+    let boot_skipped = config.updates.skipped_version.clone();
+    let interval_hours = config.updates.check_interval_hours.max(1);
     std::thread::spawn(move || {
         if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -163,6 +216,57 @@ pub fn run_windows_daemon() -> anyhow::Result<()> {
         {
             rt.block_on(async move {
                 let _watcher = start_config_watcher(config_path.as_ref(), hwnd_raw);
+
+                // Boot + 24h update scheduler
+                let out_tx_sched = update_outcome_tx.clone();
+                tokio::spawn(async move {
+                    if auto_check_boot {
+                        tokio::time::sleep(Duration::from_secs(3)).await;
+                        let outcome = check_github_updates(
+                            env!("CARGO_PKG_VERSION").to_string(),
+                            boot_skipped.clone(),
+                        )
+                        .await;
+                        let _ = out_tx_sched.send((false, outcome));
+                        notify_hwnd_update(hwnd_raw);
+                    }
+                    let mut interval =
+                        tokio::time::interval(Duration::from_secs(u64::from(interval_hours) * 3600));
+                    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                    interval.tick().await;
+                    loop {
+                        interval.tick().await;
+                        let latest_cfg = Config::load_or_create_default().unwrap_or_default();
+                        if latest_cfg.updates.auto_check {
+                            let outcome = check_github_updates(
+                                env!("CARGO_PKG_VERSION").to_string(),
+                                latest_cfg.updates.skipped_version,
+                            )
+                            .await;
+                            let _ = out_tx_sched.send((false, outcome));
+                            notify_hwnd_update(hwnd_raw);
+                        }
+                    }
+                });
+
+                // On-demand manual update check trigger listener
+                let out_tx_trig = update_outcome_tx.clone();
+                tokio::spawn(async move {
+                    while let Some(WinUpdateTrigger::Check {
+                        manual,
+                        skipped_version,
+                    }) = update_trigger_rx.recv().await
+                    {
+                        let outcome = check_github_updates(
+                            env!("CARGO_PKG_VERSION").to_string(),
+                            skipped_version,
+                        )
+                        .await;
+                        let _ = out_tx_trig.send((manual, outcome));
+                        notify_hwnd_update(hwnd_raw);
+                    }
+                });
+
                 if let Err(e) =
                     run_pipe_server(hwnd_raw, cmd_tx, latest_for_pipe, status_for_pipe).await
                 {
@@ -242,6 +346,7 @@ unsafe extern "system" fn wnd_proc(
                             &st.active_window_class,
                             st.active_window_excluded,
                             &st.last_error,
+                            &st.update_state,
                         );
                         st.tray.show_context_menu(&status, st.config.general.language);
                     }
@@ -292,6 +397,10 @@ unsafe extern "system" fn wnd_proc(
             reload_config_from_disk();
             LRESULT(0)
         }
+        WM_APP_UPDATE_OUTCOME => {
+            drain_update_outcomes();
+            LRESULT(0)
+        }
         WM_POWERBROADCAST => {
             let ev = w_param.0 as u32;
             if ev == PBT_APMSUSPEND {
@@ -338,6 +447,28 @@ fn handle_tray_command(cmd: usize) {
             publish_state();
         }
         CMD_OPEN_SETTINGS => spawn_settings_gui(),
+        CMD_CHECK_UPDATES => trigger_update_check(true),
+        CMD_DOWNLOAD_UPDATE => {
+            let url = APP_STATE.with(|c| {
+                c.borrow()
+                    .as_ref()
+                    .map(|s| s.update_state.release_url.clone())
+                    .unwrap_or_else(|| OFFICIAL_RELEASES_PAGE.to_string())
+            });
+            open_release_url(&url);
+        }
+        CMD_SKIP_UPDATE => {
+            APP_STATE.with(|cell| {
+                if let Some(st) = cell.borrow_mut().as_mut() {
+                    if !st.update_state.latest_version.is_empty() {
+                        st.config.updates.skipped_version = st.update_state.latest_version.clone();
+                        st.update_state.skipped = true;
+                        let _ = st.config.save();
+                    }
+                }
+            });
+            publish_state();
+        }
         CMD_RESTART => {
             APP_STATE.with(|cell| {
                 if let Some(st) = cell.borrow_mut().as_mut() {
@@ -387,6 +518,13 @@ fn reload_config_from_disk() {
                 st.config = new_cfg;
                 st.active_window_excluded = st.config.is_class_excluded(&st.active_window_class);
                 HookRuntime::update_config(st.config.clone(), st.active_window_excluded);
+                st.update_state.skipped = !st.update_state.latest_version.is_empty()
+                    && !st.config.updates.skipped_version.is_empty()
+                    && SemVer::parse(&st.update_state.latest_version)
+                        == SemVer::parse(&st.config.updates.skipped_version);
+                if !st.config.updates.auto_check && st.update_state.status_text.is_empty() {
+                    st.update_state.status_text = "disabled".to_string();
+                }
                 if hotkey_changed {
                     st.last_error = match apply_global_hotkey(st.hwnd, &st.config) {
                         Ok(()) => String::new(),
@@ -520,6 +658,24 @@ fn drain_pipe_commands() {
                 spawn_settings_gui();
                 let _ = reply.send(PipeResponse::ok());
             }
+            PipeRequest::CheckUpdates => {
+                trigger_update_check(true);
+                let _ = reply.send(PipeResponse::ok());
+            }
+            PipeRequest::SkipUpdateVersion { version } => {
+                APP_STATE.with(|cell| {
+                    if let Some(st) = cell.borrow_mut().as_mut() {
+                        st.config.updates.skipped_version = version.trim().to_string();
+                        st.update_state.skipped = !st.update_state.latest_version.is_empty()
+                            && !st.config.updates.skipped_version.is_empty()
+                            && SemVer::parse(&st.update_state.latest_version)
+                                == SemVer::parse(&st.config.updates.skipped_version);
+                        let _ = st.config.save();
+                    }
+                });
+                publish_state();
+                let _ = reply.send(PipeResponse::ok());
+            }
             PipeRequest::Quit => {
                 let _ = reply.send(PipeResponse::ok());
                 unsafe { PostQuitMessage(0) };
@@ -527,6 +683,96 @@ fn drain_pipe_commands() {
             PipeRequest::GetStatus | PipeRequest::Subscribe => {
                 let _ = reply.send(PipeResponse::ok());
             }
+        }
+    }
+}
+
+fn notify_hwnd_update(hwnd_raw: isize) {
+    let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
+    unsafe {
+        let _ = PostMessageW(Some(hwnd), WM_APP_UPDATE_OUTCOME, WPARAM(0), LPARAM(0));
+    }
+}
+
+fn trigger_update_check(manual: bool) {
+    APP_STATE.with(|cell| {
+        if let Some(st) = cell.borrow_mut().as_mut() {
+            if st.update_state.in_flight {
+                return;
+            }
+            st.update_state.in_flight = true;
+            st.update_state.status_text = "checking".to_string();
+            st.update_state.error.clear();
+            let _ = st.update_trigger_tx.send(WinUpdateTrigger::Check {
+                manual,
+                skipped_version: st.config.updates.skipped_version.clone(),
+            });
+        }
+    });
+    publish_state();
+}
+
+fn drain_update_outcomes() {
+    let mut outcomes = Vec::new();
+    APP_STATE.with(|cell| {
+        if let Some(st) = cell.borrow_mut().as_mut() {
+            while let Ok(item) = st.update_outcome_rx.try_recv() {
+                outcomes.push(item);
+            }
+        }
+    });
+    if outcomes.is_empty() {
+        return;
+    }
+
+    for (manual, outcome) in outcomes {
+        let mut notify_ver: Option<(String, autocaps_core::Language)> = None;
+        APP_STATE.with(|cell| {
+            if let Some(st) = cell.borrow_mut().as_mut() {
+                st.update_state.in_flight = false;
+                st.config.updates.last_check_timestamp = outcome.checked_at_unix;
+                match outcome.result {
+                    Ok(res) => {
+                        st.update_state.available = res.update_available;
+                        st.update_state.skipped = res.skipped;
+                        st.update_state.latest_version = res.latest_version.clone();
+                        st.update_state.release_url = res.release_url.clone();
+                        st.update_state.error.clear();
+                        st.update_state.status_text = if res.update_available {
+                            if res.skipped {
+                                "skipped".to_string()
+                            } else {
+                                "update_available".to_string()
+                            }
+                        } else {
+                            "up_to_date".to_string()
+                        };
+                        st.config.updates.last_known_version = res.latest_version.clone();
+                        let _ = st.config.save();
+
+                        if res.update_available
+                            && !res.skipped
+                            && (manual || st.update_state.notified_version != res.latest_version)
+                        {
+                            st.update_state.notified_version = res.latest_version.clone();
+                            notify_ver = Some((res.latest_version, st.config.general.language));
+                        }
+                    }
+                    Err(e) => {
+                        st.update_state.status_text = "error".to_string();
+                        st.update_state.error = e;
+                        let _ = st.config.save();
+                    }
+                }
+            }
+        });
+        publish_state();
+        if let Some((ver, lang)) = notify_ver {
+            APP_STATE.with(|cell| {
+                if let Some(st) = cell.borrow().as_ref() {
+                    st.tray.show_update_balloon(&ver, lang);
+                }
+            });
         }
     }
 }
@@ -539,6 +785,7 @@ fn publish_state() {
                 &st.active_window_class,
                 st.active_window_excluded,
                 &st.last_error,
+                &st.update_state,
             );
             if let Ok(mut guard) = st.latest_status.write() {
                 *guard = status.clone();
@@ -554,6 +801,7 @@ fn build_status(
     active_window_class: &str,
     active_window_excluded: bool,
     last_error: &str,
+    update_state: &WinUpdateState,
 ) -> DaemonStatus {
     let (hook_active, emergency_paused, layout_idx, layout_name, caps_lock) =
         HookRuntime::snapshot_info();
@@ -571,6 +819,10 @@ fn build_status(
         capitalize_after_sentence: config.general.capitalize_after_sentence,
         capitalize_after_enter: config.general.capitalize_after_enter,
         capitalize_on_focus: config.general.capitalize_on_focus,
+        fix_accidental_caps_lock: config.smart_input.fix_accidental_caps_lock,
+        typographic_quotes: config.smart_input.typographic_quotes,
+        em_dash: config.smart_input.em_dash,
+        typographic_ellipsis: config.smart_input.typographic_ellipsis,
         language: config.general.language.as_code().to_string(),
         active_window_class: active_window_class.to_string(),
         active_window_excluded,
@@ -584,6 +836,15 @@ fn build_status(
         },
         hyprland_connected: hook_active,
         last_error: last_error.to_string(),
+        update_auto_check: config.updates.auto_check,
+        update_available: update_state.available,
+        update_skipped: update_state.skipped,
+        latest_version: update_state.latest_version.clone(),
+        update_release_url: update_state.release_url.clone(),
+        skipped_version: config.updates.skipped_version.clone(),
+        last_update_check_unix: config.updates.last_check_timestamp,
+        update_check_status: update_state.status_text.clone(),
+        update_check_error: update_state.error.clone(),
     }
 }
 

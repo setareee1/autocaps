@@ -1,4 +1,4 @@
-use autocaps_core::{AutoCapsEngine, Config, KeyEventInput};
+use autocaps_core::{layout_from_name, AutoCapsEngine, Config, KeyEventInput, TextReplacement};
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::mem::size_of;
@@ -6,10 +6,10 @@ use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyboardLayout, GetKeyState, MapVirtualKeyW, SendInput, ToUnicodeEx, HKL, INPUT,
     INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
-    MAPVK_VK_TO_VSC, VIRTUAL_KEY, VK_A, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_DELETE, VK_DOWN,
-    VK_END, VK_ESCAPE, VK_HOME, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU,
-    VK_NEXT, VK_NUMLOCK, VK_PRIOR, VK_RCONTROL, VK_RETURN, VK_RIGHT, VK_RMENU, VK_RSHIFT,
-    VK_RWIN, VK_SCROLL, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP, VK_X,
+    KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC, VIRTUAL_KEY, VK_A, VK_BACK, VK_CAPITAL, VK_CONTROL,
+    VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT,
+    VK_LWIN, VK_MENU, VK_NEXT, VK_NUMLOCK, VK_PRIOR, VK_RCONTROL, VK_RETURN, VK_RIGHT, VK_RMENU,
+    VK_RSHIFT, VK_RWIN, VK_SCROLL, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP, VK_X,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetForegroundWindow, GetWindowThreadProcessId, PostMessageW,
@@ -30,6 +30,7 @@ pub struct HookRuntime {
     pub last_layout_name: String,
     pub notify_hwnd: HWND,
     phys_held_keys: HashSet<u16>,
+    suppressed_vks: HashSet<u16>,
     hook: Option<HHOOK>,
 }
 
@@ -43,8 +44,9 @@ impl HookRuntime {
         config: Config,
         active_window_excluded: bool,
     ) -> anyhow::Result<()> {
-        let engine = AutoCapsEngine::new((&config).into());
+        let mut engine = AutoCapsEngine::new((&config).into());
         let (layout_id, layout_name) = query_foreground_layout();
+        engine.set_input_layout(layout_from_name(&layout_name));
         HOOK_STATE.with(|cell| {
             *cell.borrow_mut() = Some(HookRuntime {
                 engine,
@@ -55,6 +57,7 @@ impl HookRuntime {
                 last_layout_name: layout_name,
                 notify_hwnd,
                 phys_held_keys: HashSet::new(),
+                suppressed_vks: HashSet::new(),
                 hook: None,
             });
         });
@@ -125,7 +128,8 @@ impl HookRuntime {
                 st.engine.on_window_focus_changed(active_window_excluded);
                 let (lid, lname) = query_foreground_layout();
                 st.last_layout_id = lid;
-                st.last_layout_name = lname;
+                st.last_layout_name = lname.clone();
+                st.engine.set_input_layout(layout_from_name(&lname));
             }
         });
     }
@@ -233,6 +237,9 @@ unsafe extern "system" fn low_level_keyboard_proc(
             st.phys_held_keys.insert(vk.0);
         } else {
             st.phys_held_keys.remove(&vk.0);
+            if st.suppressed_vks.remove(&vk.0) {
+                return HookDecision::Suppress;
+            }
         }
 
         if !is_down {
@@ -266,9 +273,11 @@ unsafe extern "system" fn low_level_keyboard_proc(
         }
 
         let (layout_id, layout_name) = query_foreground_layout();
+        let resolved_layout = layout_from_name(&layout_name);
+        st.engine.set_input_layout(resolved_layout);
         if layout_id != st.last_layout_id {
             st.last_layout_id = layout_id;
-            st.last_layout_name = layout_name;
+            st.last_layout_name = layout_name.clone();
             let _ = PostMessageW(Some(st.notify_hwnd), WM_APP_LAYOUT_CHANGED, WPARAM(0), LPARAM(0));
         }
 
@@ -288,9 +297,60 @@ unsafe extern "system" fn low_level_keyboard_proc(
             has_non_shift_mods,
             hkl,
         );
-        let decision = st.engine.process_key(classified);
+        let decision = st.engine.process_key_with_code(classified, vk.0);
 
-        if decision.inject_shift && !shift_held && !caps_lock {
+        if crate::is_diag_enabled() {
+            let kind = match classified {
+                KeyEventInput::Char { effective_char: Some('"'), .. } => "QuoteCandidate",
+                KeyEventInput::Char { effective_char: Some('-'), .. } => "Dash",
+                KeyEventInput::Char { effective_char: Some('.'), .. } => "Dot",
+                KeyEventInput::Char { .. } => "Char",
+                KeyEventInput::Space { .. } => "Space",
+                KeyEventInput::Enter { .. } => "Enter",
+                KeyEventInput::Backspace { .. } => "Backspace",
+                _ => "Other",
+            };
+            if let Some(ref rep) = decision.replacement {
+                tracing::info!(
+                    "DIAG win key={} layout='{}' ({:?}) -> replacement(backspaces={}, len_chars={}, suppress={}, caps_off={})",
+                    kind,
+                    st.last_layout_name,
+                    resolved_layout,
+                    rep.backspaces,
+                    rep.insert_text.chars().count(),
+                    rep.suppress_current_key,
+                    rep.turn_off_caps_lock
+                );
+            } else if kind == "QuoteCandidate" || kind == "Dash" || kind == "Dot" {
+                tracing::info!(
+                    "DIAG win key={} layout='{}' ({:?}) -> pass (quotes={}, em_dash={}, ellipsis={})",
+                    kind,
+                    st.last_layout_name,
+                    resolved_layout,
+                    st.config.smart_input.typographic_quotes,
+                    st.config.smart_input.em_dash,
+                    st.config.smart_input.typographic_ellipsis
+                );
+            }
+        }
+
+        if let Some(rep) = decision.replacement {
+            let extended = kb.flags.contains(LLKHF_EXTENDED);
+            let lshift_held = is_key_held(&st.phys_held_keys, VK_LSHIFT);
+            let rshift_held = is_key_held(&st.phys_held_keys, VK_RSHIFT);
+            let trailing_vk = if rep.suppress_current_key {
+                st.suppressed_vks.insert(vk.0);
+                None
+            } else {
+                Some((vk, kb.scanCode as u16, extended))
+            };
+            HookDecision::ApplyReplacement {
+                rep,
+                trailing_vk,
+                release_lshift: lshift_held,
+                release_rshift: rshift_held,
+            }
+        } else if decision.inject_shift && !shift_held && !caps_lock {
             HookDecision::InjectShift {
                 vk,
                 scan: kb.scanCode as u16,
@@ -303,20 +363,235 @@ unsafe extern "system" fn low_level_keyboard_proc(
 
     match action {
         HookDecision::Pass => CallNextHookEx(None, n_code, w_param, l_param),
+        HookDecision::Suppress => LRESULT(1),
         HookDecision::InjectShift { vk, scan, extended } => {
             inject_shifted_key(vk, scan, extended);
             LRESULT(1)
+        }
+        HookDecision::ApplyReplacement {
+            rep,
+            trailing_vk,
+            release_lshift,
+            release_rshift,
+        } => {
+            let sent = apply_win_replacement(&rep, trailing_vk, release_lshift, release_rshift);
+            if sent {
+                LRESULT(1)
+            } else {
+                // SendInput failed: do not swallow physical key silently.
+                HOOK_STATE.with(|cell| {
+                    if let Some(st) = cell.borrow_mut().as_mut() {
+                        if let Some((v, _, _)) = trailing_vk {
+                            st.suppressed_vks.remove(&v.0);
+                        } else {
+                            // Remove the suppressed trigger key if SendInput injected 0 events
+                            st.suppressed_vks.clear();
+                        }
+                    }
+                });
+                CallNextHookEx(None, n_code, w_param, l_param)
+            }
         }
     }
 }
 
 enum HookDecision {
     Pass,
+    Suppress,
     InjectShift {
         vk: VIRTUAL_KEY,
         scan: u16,
         extended: bool,
     },
+    ApplyReplacement {
+        rep: TextReplacement,
+        trailing_vk: Option<(VIRTUAL_KEY, u16, bool)>,
+        release_lshift: bool,
+        release_rshift: bool,
+    },
+}
+
+unsafe fn apply_win_replacement(
+    rep: &TextReplacement,
+    trailing_vk: Option<(VIRTUAL_KEY, u16, bool)>,
+    release_lshift: bool,
+    release_rshift: bool,
+) -> bool {
+    let mut inputs: Vec<INPUT> =
+        Vec::with_capacity(rep.backspaces * 2 + rep.insert_text.len() * 2 + 12);
+
+    let lshift_scan = MapVirtualKeyW(VK_LSHIFT.0 as u32, MAPVK_VK_TO_VSC) as u16;
+    let rshift_scan = MapVirtualKeyW(VK_RSHIFT.0 as u32, MAPVK_VK_TO_VSC) as u16;
+
+    // Release physical Shift momentarily so Windows apps / Electron / Qt do not see
+    // Shift+BackSpace or Shift+VK_PACKET during Unicode replacement.
+    if release_lshift {
+        inputs.push(INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VK_LSHIFT,
+                    wScan: lshift_scan,
+                    dwFlags: KEYEVENTF_KEYUP,
+                    time: 0,
+                    dwExtraInfo: AUTOCAPS_MAGIC,
+                },
+            },
+        });
+    }
+    if release_rshift {
+        inputs.push(INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VK_RSHIFT,
+                    wScan: rshift_scan,
+                    dwFlags: KEYEVENTF_KEYUP,
+                    time: 0,
+                    dwExtraInfo: AUTOCAPS_MAGIC,
+                },
+            },
+        });
+    }
+
+    let bksp_scan = MapVirtualKeyW(VK_BACK.0 as u32, MAPVK_VK_TO_VSC) as u16;
+    for _ in 0..rep.backspaces {
+        inputs.push(INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VK_BACK,
+                    wScan: bksp_scan,
+                    dwFlags: Default::default(),
+                    time: 0,
+                    dwExtraInfo: AUTOCAPS_MAGIC,
+                },
+            },
+        });
+        inputs.push(INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VK_BACK,
+                    wScan: bksp_scan,
+                    dwFlags: KEYEVENTF_KEYUP,
+                    time: 0,
+                    dwExtraInfo: AUTOCAPS_MAGIC,
+                },
+            },
+        });
+    }
+
+    if rep.turn_off_caps_lock && (GetKeyState(VK_CAPITAL.0 as i32) & 1) != 0 {
+        let caps_scan = MapVirtualKeyW(VK_CAPITAL.0 as u32, MAPVK_VK_TO_VSC) as u16;
+        inputs.push(INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VK_CAPITAL,
+                    wScan: caps_scan,
+                    dwFlags: Default::default(),
+                    time: 0,
+                    dwExtraInfo: AUTOCAPS_MAGIC,
+                },
+            },
+        });
+        inputs.push(INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VK_CAPITAL,
+                    wScan: caps_scan,
+                    dwFlags: KEYEVENTF_KEYUP,
+                    time: 0,
+                    dwExtraInfo: AUTOCAPS_MAGIC,
+                },
+            },
+        });
+    }
+
+    for unit in rep.insert_text.encode_utf16() {
+        inputs.push(INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(0),
+                    wScan: unit,
+                    dwFlags: KEYEVENTF_UNICODE,
+                    time: 0,
+                    dwExtraInfo: AUTOCAPS_MAGIC,
+                },
+            },
+        });
+        inputs.push(INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(0),
+                    wScan: unit,
+                    dwFlags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
+                    time: 0,
+                    dwExtraInfo: AUTOCAPS_MAGIC,
+                },
+            },
+        });
+    }
+
+    if release_lshift {
+        inputs.push(INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VK_LSHIFT,
+                    wScan: lshift_scan,
+                    dwFlags: Default::default(),
+                    time: 0,
+                    dwExtraInfo: AUTOCAPS_MAGIC,
+                },
+            },
+        });
+    }
+    if release_rshift {
+        inputs.push(INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VK_RSHIFT,
+                    wScan: rshift_scan,
+                    dwFlags: Default::default(),
+                    time: 0,
+                    dwExtraInfo: AUTOCAPS_MAGIC,
+                },
+            },
+        });
+    }
+
+    if let Some((vk, scan, extended)) = trailing_vk {
+        let flags = if extended {
+            KEYEVENTF_EXTENDEDKEY
+        } else {
+            Default::default()
+        };
+        inputs.push(INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: vk,
+                    wScan: scan,
+                    dwFlags: flags,
+                    time: 0,
+                    dwExtraInfo: AUTOCAPS_MAGIC,
+                },
+            },
+        });
+    }
+
+    if inputs.is_empty() {
+        return false;
+    }
+    let expected = inputs.len() as u32;
+    let sent = SendInput(&inputs, size_of::<INPUT>() as i32);
+    sent == expected
 }
 
 unsafe fn inject_shifted_key(vk: VIRTUAL_KEY, scan: u16, extended: bool) {

@@ -10,6 +10,9 @@ pub enum TrayAction {
     ToggleAfterEnter,
     ToggleCurrentApp,
     OpenSettings,
+    CheckUpdates,
+    DownloadUpdate,
+    SkipUpdate,
     RestartService,
     EmergencyToggle,
     Quit,
@@ -211,7 +214,7 @@ impl Tray for AutoCapsTray {
             "Emergency Release Grab"
         };
 
-        vec![
+        let mut items: Vec<MenuItem<Self>> = vec![
             StandardItem {
                 label: status_summary,
                 enabled: false,
@@ -256,6 +259,63 @@ impl Tray for AutoCapsTray {
             }
             .into(),
             MenuItem::Separator,
+        ];
+
+        if self.status.update_available && !self.status.update_skipped {
+            let dl_label = if ru {
+                format!("Доступно обновление v{}", self.status.latest_version)
+            } else {
+                format!("Update available: v{}", self.status.latest_version)
+            };
+            let skip_label = if ru {
+                format!("Пропустить версию v{}", self.status.latest_version)
+            } else {
+                format!("Skip version v{}", self.status.latest_version)
+            };
+            items.push(
+                StandardItem {
+                    label: dl_label,
+                    icon_name: "software-update-available".into(),
+                    activate: Box::new(|this: &mut Self| {
+                        let _ = this.tx.send(TrayAction::DownloadUpdate);
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+            );
+            items.push(
+                StandardItem {
+                    label: skip_label,
+                    activate: Box::new(|this: &mut Self| {
+                        let _ = this.tx.send(TrayAction::SkipUpdate);
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+            );
+        }
+
+        items.extend([
+            StandardItem {
+                label: if self.status.update_check_status == "checking" {
+                    if ru {
+                        "Проверка обновлений...".into()
+                    } else {
+                        "Checking for updates...".into()
+                    }
+                } else if ru {
+                    "Проверить обновления".into()
+                } else {
+                    "Check for updates".into()
+                },
+                enabled: self.status.update_check_status != "checking",
+                icon_name: "view-refresh".into(),
+                activate: Box::new(|this: &mut Self| {
+                    let _ = this.tx.send(TrayAction::CheckUpdates);
+                }),
+                ..Default::default()
+            }
+            .into(),
             StandardItem {
                 label: if ru {
                     "Настройки".into()
@@ -309,7 +369,9 @@ impl Tray for AutoCapsTray {
                 ..Default::default()
             }
             .into(),
-        ]
+        ]);
+
+        items
     }
 }
 
