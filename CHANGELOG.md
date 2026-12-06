@@ -4,6 +4,15 @@ All notable changes to **AutoCaps** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-12-07
+
+### Fixed
+- **Hyprland Wayland layout state preservation after Unicode replacement**:
+  - Fixed a regression where typing `--` (`—`), `...` (`…`), or accidental Caps Lock replacements via `zwp_virtual_keyboard_v1` on Russian (or any non-zero) XKB layout in Hyprland caused subsequent physical typing to appear in English (`group = 0`) even while Hyprland reported `Russian` as active.
+  - Root cause: switching Hyprland's active seat keyboard from `hl-virtual-keyboard-autocapsd` back to the `uinput` device (`autocaps-virtual-keyboard`) re-sent `wl_keyboard.keymap` without re-sending `wl_keyboard.modifiers`, resetting client `xkb_state` to group `0` whenever no Shift modifier was held/restored afterwards.
+  - Added XKB-verified neutral modifier synchronization (`<LVL5>` / `ISO_Level5_Shift` probe fallback-safe in `XkbMapper`) on `uinput` immediately after `zwp_virtual_keyboard_v1` replacements when no physical Shift restore runs, forcing `wl_keyboard.modifiers` (`depressed`, `locked`, `group`) synchronization without toggling layouts or triggering shortcuts/menu accelerators.
+- Added regression tests covering XKB neutral sync modifier selection, Russian layout & Caps Lock preservation, and repeated RU/EN layout switching with consecutive typographic replacements.
+
 ## [0.2.0] - 2026-12-07
 
 ### Added

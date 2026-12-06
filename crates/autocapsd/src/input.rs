@@ -629,7 +629,13 @@ impl InputRuntime {
                 }
 
                 if let Some(rep) = decision.replacement {
-                    self.apply_replacement(rep, key, value, shift_held);
+                    self.apply_replacement(
+                        rep,
+                        key,
+                        value,
+                        shift_held,
+                        xkb.sync_modifier_keycode(),
+                    );
                 } else if decision.inject_shift && !shift_held && !self.caps_lock {
                     self.virtual_out.emit_capitalized_key_down(key);
                 } else {
@@ -651,12 +657,36 @@ impl InputRuntime {
         (l, r)
     }
 
-    fn restore_phys_shifts_on_virtual(&mut self, held: (bool, bool)) {
+    fn restore_phys_shifts_on_virtual(&mut self, held: (bool, bool)) -> bool {
+        let mut restored = false;
         if held.0 && self.is_key_held(KeyCode::KEY_LEFTSHIFT) {
             self.virtual_out.emit_key(KeyCode::KEY_LEFTSHIFT, 1);
+            restored = true;
         }
         if held.1 && self.is_key_held(KeyCode::KEY_RIGHTSHIFT) {
             self.virtual_out.emit_key(KeyCode::KEY_RIGHTSHIFT, 1);
+            restored = true;
+        }
+        restored
+    }
+
+    /// Re-syncs the compositor's active seat keyboard and XKB modifier/layout state back to
+    /// `uinput` after `zwp_virtual_keyboard_v1` (`hl-virtual-keyboard-autocapsd`) finished typing.
+    ///
+    /// On Hyprland, switching `CSeatManager::m_keyboard` from `vkbd` back to `uinput` emits
+    /// `wl_keyboard.keymap` without re-sending `wl_keyboard.modifiers`, causing clients to reset
+    /// their active layout group to `0` (`us`) unless `uinput` fires a modifier state change.
+    /// When Shift was held, `restore_phys_shifts_on_virtual` already triggers `onKeyboardMod`;
+    /// when Shift is not held (e.g. `--`, `…`, CapsLock fix), a brief virtual `<LVL5>` tap on
+    /// `uinput` emits `wl_keyboard.modifiers(..., locked, group)` cleanly without altering text,
+    /// shortcuts, or active layout.
+    fn restore_uinput_after_wayland_vk(
+        &mut self,
+        held: (bool, bool),
+        sync_modifier_keycode: KeyCode,
+    ) {
+        if !self.restore_phys_shifts_on_virtual(held) {
+            self.virtual_out.tap_key(sync_modifier_keycode);
         }
     }
 
@@ -666,6 +696,7 @@ impl InputRuntime {
         key: KeyCode,
         value: i32,
         phys_shift_held: bool,
+        sync_modifier_keycode: KeyCode,
     ) {
         self.virtual_out.release_synthetic_shift_if_active(phys_shift_held);
 
@@ -677,6 +708,7 @@ impl InputRuntime {
             self.virtual_out.tap_key(KeyCode::KEY_CAPSLOCK);
             self.caps_lock = false;
 
+            let mut vk_used = false;
             if !rep.replay_key_codes.is_empty()
                 && rep.replay_key_codes.iter().all(|&c| c != 0)
             {
@@ -691,12 +723,16 @@ impl InputRuntime {
                     }
                 }
             } else if self.wayland_vk.is_available() {
-                let _ = self
+                vk_used = self
                     .wayland_vk
                     .emit_backspaces_and_text(0, &rep.insert_text, false);
             }
 
-            self.restore_phys_shifts_on_virtual(shifted_state);
+            if vk_used {
+                self.restore_uinput_after_wayland_vk(shifted_state, sync_modifier_keycode);
+            } else {
+                let _ = self.restore_phys_shifts_on_virtual(shifted_state);
+            }
 
             if rep.suppress_current_key {
                 self.suppressed_keys.insert(key.code());
@@ -722,7 +758,7 @@ impl InputRuntime {
         }
 
         if vk_ok {
-            self.restore_phys_shifts_on_virtual(shifted_state);
+            self.restore_uinput_after_wayland_vk(shifted_state, sync_modifier_keycode);
             if rep.suppress_current_key {
                 self.suppressed_keys.insert(key.code());
             } else {
