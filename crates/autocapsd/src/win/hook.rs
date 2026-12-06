@@ -128,7 +128,8 @@ impl HookRuntime {
                 st.engine.on_window_focus_changed(active_window_excluded);
                 let (lid, lname) = query_foreground_layout();
                 st.last_layout_id = lid;
-                st.last_layout_name = lname;
+                st.last_layout_name = lname.clone();
+                st.engine.set_input_layout(layout_from_name(&lname));
             }
         });
     }
@@ -272,10 +273,11 @@ unsafe extern "system" fn low_level_keyboard_proc(
         }
 
         let (layout_id, layout_name) = query_foreground_layout();
+        let resolved_layout = layout_from_name(&layout_name);
+        st.engine.set_input_layout(resolved_layout);
         if layout_id != st.last_layout_id {
             st.last_layout_id = layout_id;
             st.last_layout_name = layout_name.clone();
-            st.engine.set_input_layout(layout_from_name(&layout_name));
             let _ = PostMessageW(Some(st.notify_hwnd), WM_APP_LAYOUT_CHANGED, WPARAM(0), LPARAM(0));
         }
 
@@ -297,19 +299,56 @@ unsafe extern "system" fn low_level_keyboard_proc(
         );
         let decision = st.engine.process_key_with_code(classified, vk.0);
 
+        if crate::is_diag_enabled() {
+            let kind = match classified {
+                KeyEventInput::Char { effective_char: Some('"'), .. } => "QuoteCandidate",
+                KeyEventInput::Char { effective_char: Some('-'), .. } => "Dash",
+                KeyEventInput::Char { effective_char: Some('.'), .. } => "Dot",
+                KeyEventInput::Char { .. } => "Char",
+                KeyEventInput::Space { .. } => "Space",
+                KeyEventInput::Enter { .. } => "Enter",
+                KeyEventInput::Backspace { .. } => "Backspace",
+                _ => "Other",
+            };
+            if let Some(ref rep) = decision.replacement {
+                tracing::info!(
+                    "DIAG win key={} layout='{}' ({:?}) -> replacement(backspaces={}, len_chars={}, suppress={}, caps_off={})",
+                    kind,
+                    st.last_layout_name,
+                    resolved_layout,
+                    rep.backspaces,
+                    rep.insert_text.chars().count(),
+                    rep.suppress_current_key,
+                    rep.turn_off_caps_lock
+                );
+            } else if kind == "QuoteCandidate" || kind == "Dash" || kind == "Dot" {
+                tracing::info!(
+                    "DIAG win key={} layout='{}' ({:?}) -> pass (quotes={}, em_dash={}, ellipsis={})",
+                    kind,
+                    st.last_layout_name,
+                    resolved_layout,
+                    st.config.smart_input.typographic_quotes,
+                    st.config.smart_input.em_dash,
+                    st.config.smart_input.typographic_ellipsis
+                );
+            }
+        }
+
         if let Some(rep) = decision.replacement {
             let extended = kb.flags.contains(LLKHF_EXTENDED);
-            if rep.suppress_current_key {
+            let lshift_held = is_key_held(&st.phys_held_keys, VK_LSHIFT);
+            let rshift_held = is_key_held(&st.phys_held_keys, VK_RSHIFT);
+            let trailing_vk = if rep.suppress_current_key {
                 st.suppressed_vks.insert(vk.0);
-                HookDecision::ApplyReplacement {
-                    rep,
-                    trailing_vk: None,
-                }
+                None
             } else {
-                HookDecision::ApplyReplacement {
-                    rep,
-                    trailing_vk: Some((vk, kb.scanCode as u16, extended)),
-                }
+                Some((vk, kb.scanCode as u16, extended))
+            };
+            HookDecision::ApplyReplacement {
+                rep,
+                trailing_vk,
+                release_lshift: lshift_held,
+                release_rshift: rshift_held,
             }
         } else if decision.inject_shift && !shift_held && !caps_lock {
             HookDecision::InjectShift {
@@ -329,9 +368,29 @@ unsafe extern "system" fn low_level_keyboard_proc(
             inject_shifted_key(vk, scan, extended);
             LRESULT(1)
         }
-        HookDecision::ApplyReplacement { rep, trailing_vk } => {
-            apply_win_replacement(&rep, trailing_vk);
-            LRESULT(1)
+        HookDecision::ApplyReplacement {
+            rep,
+            trailing_vk,
+            release_lshift,
+            release_rshift,
+        } => {
+            let sent = apply_win_replacement(&rep, trailing_vk, release_lshift, release_rshift);
+            if sent {
+                LRESULT(1)
+            } else {
+                // SendInput failed: do not swallow physical key silently.
+                HOOK_STATE.with(|cell| {
+                    if let Some(st) = cell.borrow_mut().as_mut() {
+                        if let Some((v, _, _)) = trailing_vk {
+                            st.suppressed_vks.remove(&v.0);
+                        } else {
+                            // Remove the suppressed trigger key if SendInput injected 0 events
+                            st.suppressed_vks.clear();
+                        }
+                    }
+                });
+                CallNextHookEx(None, n_code, w_param, l_param)
+            }
         }
     }
 }
@@ -347,15 +406,53 @@ enum HookDecision {
     ApplyReplacement {
         rep: TextReplacement,
         trailing_vk: Option<(VIRTUAL_KEY, u16, bool)>,
+        release_lshift: bool,
+        release_rshift: bool,
     },
 }
 
 unsafe fn apply_win_replacement(
     rep: &TextReplacement,
     trailing_vk: Option<(VIRTUAL_KEY, u16, bool)>,
-) {
+    release_lshift: bool,
+    release_rshift: bool,
+) -> bool {
     let mut inputs: Vec<INPUT> =
-        Vec::with_capacity(rep.backspaces * 2 + rep.insert_text.len() * 2 + 6);
+        Vec::with_capacity(rep.backspaces * 2 + rep.insert_text.len() * 2 + 12);
+
+    let lshift_scan = MapVirtualKeyW(VK_LSHIFT.0 as u32, MAPVK_VK_TO_VSC) as u16;
+    let rshift_scan = MapVirtualKeyW(VK_RSHIFT.0 as u32, MAPVK_VK_TO_VSC) as u16;
+
+    // Release physical Shift momentarily so Windows apps / Electron / Qt do not see
+    // Shift+BackSpace or Shift+VK_PACKET during Unicode replacement.
+    if release_lshift {
+        inputs.push(INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VK_LSHIFT,
+                    wScan: lshift_scan,
+                    dwFlags: KEYEVENTF_KEYUP,
+                    time: 0,
+                    dwExtraInfo: AUTOCAPS_MAGIC,
+                },
+            },
+        });
+    }
+    if release_rshift {
+        inputs.push(INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VK_RSHIFT,
+                    wScan: rshift_scan,
+                    dwFlags: KEYEVENTF_KEYUP,
+                    time: 0,
+                    dwExtraInfo: AUTOCAPS_MAGIC,
+                },
+            },
+        });
+    }
 
     let bksp_scan = MapVirtualKeyW(VK_BACK.0 as u32, MAPVK_VK_TO_VSC) as u16;
     for _ in 0..rep.backspaces {
@@ -440,6 +537,35 @@ unsafe fn apply_win_replacement(
         });
     }
 
+    if release_lshift {
+        inputs.push(INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VK_LSHIFT,
+                    wScan: lshift_scan,
+                    dwFlags: Default::default(),
+                    time: 0,
+                    dwExtraInfo: AUTOCAPS_MAGIC,
+                },
+            },
+        });
+    }
+    if release_rshift {
+        inputs.push(INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VK_RSHIFT,
+                    wScan: rshift_scan,
+                    dwFlags: Default::default(),
+                    time: 0,
+                    dwExtraInfo: AUTOCAPS_MAGIC,
+                },
+            },
+        });
+    }
+
     if let Some((vk, scan, extended)) = trailing_vk {
         let flags = if extended {
             KEYEVENTF_EXTENDEDKEY
@@ -460,9 +586,12 @@ unsafe fn apply_win_replacement(
         });
     }
 
-    if !inputs.is_empty() {
-        let _ = SendInput(&inputs, size_of::<INPUT>() as i32);
+    if inputs.is_empty() {
+        return false;
     }
+    let expected = inputs.len() as u32;
+    let sent = SendInput(&inputs, size_of::<INPUT>() as i32);
+    sent == expected
 }
 
 unsafe fn inject_shifted_key(vk: VIRTUAL_KEY, scan: u16, extended: bool) {

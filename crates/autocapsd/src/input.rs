@@ -598,6 +598,36 @@ impl InputRuntime {
                 );
                 let decision = engine.process_key_with_code(classified, code);
 
+                if crate::is_diag_enabled() {
+                    let event_kind = classify_diag_key_kind(&classified);
+                    if let Some(ref rep) = decision.replacement {
+                        info!(
+                            "DIAG key={} layout='{}' -> replacement(backspaces={}, len_chars={}, suppress={}, caps_off={})",
+                            event_kind,
+                            xkb.active_layout_name(),
+                            rep.backspaces,
+                            rep.insert_text.chars().count(),
+                            rep.suppress_current_key,
+                            rep.turn_off_caps_lock
+                        );
+                    } else if decision.inject_shift {
+                        info!(
+                            "DIAG key={} layout='{}' -> inject_shift=true",
+                            event_kind,
+                            xkb.active_layout_name()
+                        );
+                    } else if event_kind == "QuoteCandidate" || event_kind == "Dash" || event_kind == "Dot" {
+                        info!(
+                            "DIAG key={} layout='{}' -> pass (quotes={}, em_dash={}, ellipsis={})",
+                            event_kind,
+                            xkb.active_layout_name(),
+                            config.smart_input.typographic_quotes,
+                            config.smart_input.em_dash,
+                            config.smart_input.typographic_ellipsis
+                        );
+                    }
+                }
+
                 if let Some(rep) = decision.replacement {
                     self.apply_replacement(rep, key, value, shift_held);
                 } else if decision.inject_shift && !shift_held && !self.caps_lock {
@@ -606,6 +636,27 @@ impl InputRuntime {
                     self.virtual_out.emit_key(key, value);
                 }
             }
+        }
+    }
+
+    fn release_phys_shifts_on_virtual(&mut self) -> (bool, bool) {
+        let l = self.virtual_out.held_keys.contains(&KeyCode::KEY_LEFTSHIFT.code());
+        let r = self.virtual_out.held_keys.contains(&KeyCode::KEY_RIGHTSHIFT.code());
+        if l {
+            self.virtual_out.emit_key(KeyCode::KEY_LEFTSHIFT, 0);
+        }
+        if r {
+            self.virtual_out.emit_key(KeyCode::KEY_RIGHTSHIFT, 0);
+        }
+        (l, r)
+    }
+
+    fn restore_phys_shifts_on_virtual(&mut self, held: (bool, bool)) {
+        if held.0 && self.is_key_held(KeyCode::KEY_LEFTSHIFT) {
+            self.virtual_out.emit_key(KeyCode::KEY_LEFTSHIFT, 1);
+        }
+        if held.1 && self.is_key_held(KeyCode::KEY_RIGHTSHIFT) {
+            self.virtual_out.emit_key(KeyCode::KEY_RIGHTSHIFT, 1);
         }
     }
 
@@ -619,9 +670,7 @@ impl InputRuntime {
         self.virtual_out.release_synthetic_shift_if_active(phys_shift_held);
 
         if rep.turn_off_caps_lock {
-            if phys_shift_held {
-                self.virtual_out.emit_key(KeyCode::KEY_LEFTSHIFT, 0);
-            }
+            let shifted_state = self.release_phys_shifts_on_virtual();
             for _ in 0..rep.backspaces {
                 self.virtual_out.tap_key(KeyCode::KEY_BACKSPACE);
             }
@@ -647,9 +696,7 @@ impl InputRuntime {
                     .emit_backspaces_and_text(0, &rep.insert_text, false);
             }
 
-            if phys_shift_held {
-                self.virtual_out.emit_key(KeyCode::KEY_LEFTSHIFT, 1);
-            }
+            self.restore_phys_shifts_on_virtual(shifted_state);
 
             if rep.suppress_current_key {
                 self.suppressed_keys.insert(key.code());
@@ -660,34 +707,58 @@ impl InputRuntime {
         }
 
         // Typographic replacement (`«»„“”‘’`, `—`, `…`)
+        // Temporarily release any held Shift on uinput so the Wayland client / BackSpace
+        // never receives Shift+Unicode or Shift+BackSpace.
+        let shifted_state = self.release_phys_shifts_on_virtual();
         let tap_space = !rep.suppress_current_key && key == KeyCode::KEY_SPACE;
-        if self
+        let vk_ok = self
             .wayland_vk
-            .emit_backspaces_and_text(rep.backspaces, &rep.insert_text, tap_space)
-        {
+            .emit_backspaces_and_text(rep.backspaces, &rep.insert_text, tap_space);
+
+        if crate::is_diag_enabled() {
+            info!(
+                "DIAG backend=zwp_virtual_keyboard_v1 ok={} backspaces={} tap_space={} suppress={}",
+                vk_ok, rep.backspaces, tap_space, rep.suppress_current_key
+            );
+        }
+
+        if vk_ok {
+            self.restore_phys_shifts_on_virtual(shifted_state);
             if rep.suppress_current_key || tap_space {
                 self.suppressed_keys.insert(key.code());
             } else {
                 self.virtual_out.emit_key(key, value);
             }
-        } else {
-            // Fallback for compositors without zwp_virtual_keyboard_manager_v1
-            if phys_shift_held {
-                self.virtual_out.emit_key(KeyCode::KEY_LEFTSHIFT, 0);
-            }
+            return;
+        }
+
+        // Fallback when zwp_virtual_keyboard_v1 is unavailable: Ctrl+Shift+U works reliably ONLY
+        // when an active IBus/fcitx5/GTK IM handles Unicode hex entry; otherwise do not swallow keys.
+        if has_reliable_unicode_im_fallback() {
             for _ in 0..rep.backspaces {
                 self.virtual_out.tap_key(KeyCode::KEY_BACKSPACE);
             }
-            if phys_shift_held {
-                self.virtual_out.emit_key(KeyCode::KEY_LEFTSHIFT, 1);
-            }
             self.virtual_out
-                .emit_unicode_ctrl_shift_u(&rep.insert_text, phys_shift_held);
+                .emit_unicode_ctrl_shift_u(&rep.insert_text, false);
+            self.restore_phys_shifts_on_virtual(shifted_state);
+            if crate::is_diag_enabled() {
+                info!(
+                    "DIAG backend=ctrl_shift_u_fallback ok=true backspaces={} suppress={}",
+                    rep.backspaces, rep.suppress_current_key
+                );
+            }
             if rep.suppress_current_key {
                 self.suppressed_keys.insert(key.code());
             } else {
                 self.virtual_out.emit_key(key, value);
             }
+        } else {
+            self.restore_phys_shifts_on_virtual(shifted_state);
+            warn!(
+                "Unicode replacement skipped: zwp_virtual_keyboard_v1 unavailable and no IBus/Fcitx IM detected; passing original key through"
+            );
+            // Undo engine's tentative replacement if we couldn't replace `"` (only needed when 0 backspaces & suppressed)
+            self.virtual_out.emit_key(key, value);
         }
     }
 
@@ -750,6 +821,42 @@ fn hex_char_to_evdev(c: char) -> Option<KeyCode> {
         'f' | 'F' => KeyCode::KEY_F,
         _ => return None,
     })
+}
+
+fn has_reliable_unicode_im_fallback() -> bool {
+    let im = std::env::var("GTK_IM_MODULE")
+        .or_else(|_| std::env::var("QT_IM_MODULE"))
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    im.contains("ibus") || im.contains("fcitx")
+}
+
+fn classify_diag_key_kind(k: &KeyEventInput) -> &'static str {
+    match k {
+        KeyEventInput::Char { effective_char, .. } => match effective_char {
+            Some('"') => "QuoteCandidate",
+            Some('-') => "Dash",
+            Some('.') => "Dot",
+            Some(c) if c.is_alphabetic() => {
+                if c.is_uppercase() {
+                    "AlphaUpper"
+                } else {
+                    "AlphaLower"
+                }
+            }
+            Some(_) => "Symbol",
+            None => "NonChar",
+        },
+        KeyEventInput::Space { .. } => "Space",
+        KeyEventInput::Enter { .. } => "Enter",
+        KeyEventInput::Backspace { .. } => "Backspace",
+        KeyEventInput::Tab { .. } => "Tab",
+        KeyEventInput::Delete { .. } => "Delete",
+        KeyEventInput::SelectAll => "SelectAll",
+        KeyEventInput::Cut => "Cut",
+        KeyEventInput::Escape => "Escape",
+        KeyEventInput::Navigation => "Navigation",
+    }
 }
 
 #[cfg(test)]

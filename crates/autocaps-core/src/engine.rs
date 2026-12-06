@@ -723,7 +723,7 @@ impl AutoCapsEngine {
         }
 
         let token = self.current_raw_token();
-        if !token.is_empty() && looks_like_url_or_code_token(&token) {
+        if !token.is_empty() && looks_like_url_or_shell_token(&token) {
             return None;
         }
 
@@ -1282,6 +1282,19 @@ fn looks_like_url_or_code_token(token: &str) -> bool {
         })
 }
 
+fn looks_like_url_or_shell_token(token: &str) -> bool {
+    let lower = token.to_lowercase();
+    lower.contains("://")
+        || lower.starts_with("www.")
+        || lower.starts_with("mailto:")
+        || token.chars().any(|c| {
+            matches!(
+                c,
+                '@' | '/' | '\\' | '=' | '<' | '>' | '_' | '$' | '`' | '{' | '}' | ';' | '&' | '|'
+            )
+        })
+}
+
 /// Checks if the token BEFORE a punctuation char already indicates a URL, path, or email.
 fn looks_like_url_or_email_prefix(token_prefix: &str) -> bool {
     let lower = token_prefix.to_lowercase();
@@ -1717,6 +1730,11 @@ mod tests {
             simulate_text(&mut en, "she said \"hello, \"world\"!\" how?"),
             "She said “hello, ‘world’!” How?"
         );
+
+        // Typographic quotes inside parentheses: `("привет")` -> `(«Привет»)` / `(«привет»)`
+        let mut parens = AutoCapsEngine::new(EngineSettings::from(&cfg));
+        parens.set_input_layout(InputLayout::Ru);
+        assert_eq!(simulate_text(&mut parens, "(\"привет\")"), "(«Привет»)");
 
         // Backspace undoing closing quote restores stack state
         let mut bk = AutoCapsEngine::new(EngineSettings::from(&cfg));

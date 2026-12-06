@@ -265,7 +265,17 @@ async fn run_daemon() -> anyhow::Result<()> {
                         }
                         caps_lock = cl;
                         input_rt.set_caps_lock(caps_lock);
-                        engine.set_input_layout(layout_from_name(&xkb.active_layout_name()));
+                        let layout_kind = layout_from_name(&xkb.active_layout_name());
+                        engine.set_input_layout(layout_kind);
+                        if crate::is_diag_enabled() {
+                            info!(
+                                "DIAG layout_sync idx={} name='{}' resolved={:?} caps_lock={}",
+                                xkb.active_layout_index(),
+                                xkb.active_layout_name(),
+                                layout_kind,
+                                caps_lock
+                            );
+                        }
                         status_dirty = true;
                     }
                     HyprEvent::RepeatConfig { delay_ms, rate_hz } => {

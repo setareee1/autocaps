@@ -13,8 +13,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - **Em-dash (`em_dash`)**: converts `--` in prose (`foo -- bar` → `foo — bar`, `слово--слово` → `слово—слово`, `-- Привет` → `— Привет`) without breaking CLI flags (`--help`, `--amend`), code increments/separators (`---`, `<!--`), or URLs.
   - **Typographic ellipsis (`typographic_ellipsis`)**: replaces `...` with `…` while preserving compatibility with `capitalize_after_ellipsis`.
 - **Platform Unicode replacement backends**:
-  - **Linux (Wayland / Hyprland)**: `zwp_virtual_keyboard_v1` backend (`wayland-client` / `wayland-protocols-misc`) for zero-clipboard atomic Unicode replacement and Caps Lock toggling/replay over `uinput`, with automatic `Ctrl+Shift+U` fallback if a compositor lacks virtual-keyboard support.
-  - **Windows 10/11**: `SendInput` `KEYEVENTF_UNICODE` + `VK_CAPITAL` atomic injection protected by `AUTOCAPS_MAGIC` anti-loop marker.
+  - **Linux**: `zwp_virtual_keyboard_v1` backend (`wayland-client` / `wayland-protocols-misc`) using NUL-terminated `memfd` XKB keymaps for atomic Unicode replacement, `uinput` key replay and `KEY_CAPSLOCK` toggle, Hyprland IPC device selection filtering (`hl-virtual-keyboard-*`), and safe suppression with `Ctrl+Shift+U` fallback only when an IBus/Fcitx IM is active.
+  - **Windows 10/11**: `SendInput` `KEYEVENTF_UNICODE` + `VK_CAPITAL` atomic injection (momentarily releasing physical `Shift` cleanly during injection and checking `SendInput` count before suppressing the trigger key) protected by `AUTOCAPS_MAGIC` anti-loop marker.
+- **Privacy-safe diagnostic logging (`--diag` / `AUTOCAPS_DIAG=1`)**:
+  - Logs key category, layout, engine decision kind, and backend execution status without ever recording typed characters or user text.
 - **Privacy-respecting Update Checker (`[updates]`)**:
   - Checks GitHub Releases API at startup and every 24 hours with SemVer 2.0.0 comparison (ignoring drafts and prereleases), using `curl` on Linux and native `WinHTTP` on Windows.
   - Tray notifications (`org.freedesktop.Notifications` on Linux, `Shell_NotifyIconW` balloon on Windows) and tray menu items ("Check for updates", update download, skip version).

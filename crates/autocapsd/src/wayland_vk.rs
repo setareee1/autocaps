@@ -1,9 +1,9 @@
 use std::ffi::CString;
-use std::io::Write;
+use std::io::{Seek, SeekFrom, Write};
 use std::os::fd::{AsFd, FromRawFd, OwnedFd};
 use tracing::{debug, info, warn};
 use wayland_client::protocol::{wl_registry, wl_seat::WlSeat};
-use wayland_client::{Connection, Dispatch, QueueHandle};
+use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle};
 use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{
     zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1,
     zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1,
@@ -12,7 +12,8 @@ use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{
 const EVDEV_BACKSPACE: u32 = 14;
 const EVDEV_RETURN: u32 = 28;
 const EVDEV_SPACE: u32 = 57;
-const STATIC_GLYPH_BASE_EVDEV: u32 = 200;
+// Use F13..F24 keycode range (183..=194) to avoid media/power evdev codes (200+ = PLAYCD/SUSPEND).
+const STATIC_GLYPH_BASE_EVDEV: u32 = 183;
 
 const STATIC_GLYPHS: &[(char, &str)] = &[
     ('«', "guillemotleft"),
@@ -99,7 +100,8 @@ impl Dispatch<ZwpVirtualKeyboardV1, ()> for VkState {
 }
 
 struct ConnectedVk {
-    conn: Connection,
+    event_queue: EventQueue<VkState>,
+    state: VkState,
     vkbd: ZwpVirtualKeyboardV1,
     has_static_keymap: bool,
     time_counter: u32,
@@ -121,7 +123,7 @@ impl WaylandVirtualKeyboard {
     }
 
     /// Atomically emits `backspaces` + `text` (and optional space) over `zwp_virtual_keyboard_v1`,
-    /// waiting via `roundtrip()` so the compositor processes every event strictly in order.
+    /// waiting via `event_queue.roundtrip()` so the compositor processes every event strictly in order.
     pub fn emit_backspaces_and_text(
         &mut self,
         backspaces: usize,
@@ -146,7 +148,8 @@ impl WaylandVirtualKeyboard {
         if all_static {
             if !ctx.has_static_keymap {
                 let km = build_static_keymap();
-                if let Err(e) = upload_keymap(&ctx.vkbd, &ctx.conn, &km) {
+                if let Err(e) = upload_keymap(&ctx.vkbd, &mut ctx.event_queue, &mut ctx.state, &km)
+                {
                     warn!("Failed to upload static virtual-keyboard keymap: {e}");
                     self.active = None;
                     return false;
@@ -171,7 +174,7 @@ impl WaylandVirtualKeyboard {
         } else {
             let unique_chars: Vec<char> = collect_unique_chars(text);
             let km = build_dynamic_keymap(&unique_chars);
-            if let Err(e) = upload_keymap(&ctx.vkbd, &ctx.conn, &km) {
+            if let Err(e) = upload_keymap(&ctx.vkbd, &mut ctx.event_queue, &mut ctx.state, &km) {
                 warn!("Failed to upload dynamic virtual-keyboard keymap: {e}");
                 self.active = None;
                 return false;
@@ -196,7 +199,7 @@ impl WaylandVirtualKeyboard {
             }
         }
 
-        if let Err(e) = ctx.conn.roundtrip() {
+        if let Err(e) = ctx.event_queue.roundtrip(&mut ctx.state) {
             warn!("Wayland virtual-keyboard roundtrip failed: {e}");
             self.active = None;
             return false;
@@ -227,21 +230,22 @@ impl WaylandVirtualKeyboard {
             return false;
         }
 
-        let (Some(seat), Some(manager)) = (state.seat, state.manager) else {
+        let (Some(seat), Some(manager)) = (state.seat.clone(), state.manager.clone()) else {
             debug!("Compositor does not expose zwp_virtual_keyboard_manager_v1 / wl_seat");
             return false;
         };
 
         let vkbd = manager.create_virtual_keyboard(&seat, &qh, ());
         let static_km = build_static_keymap();
-        if let Err(e) = upload_keymap(&vkbd, &conn, &static_km) {
+        if let Err(e) = upload_keymap(&vkbd, &mut event_queue, &mut state, &static_km) {
             warn!("Failed to initialize static virtual-keyboard keymap: {e}");
             return false;
         }
 
         info!("Connected Wayland zwp_virtual_keyboard_v1 backend for typographic input");
         self.active = Some(ConnectedVk {
-            conn,
+            event_queue,
+            state,
             vkbd,
             has_static_keymap: true,
             time_counter: 1,
@@ -270,14 +274,19 @@ fn tap_vk_key(vkbd: &ZwpVirtualKeyboardV1, counter: &mut u32, evdev_code: u32) {
 
 fn upload_keymap(
     vkbd: &ZwpVirtualKeyboardV1,
-    conn: &Connection,
+    event_queue: &mut EventQueue<VkState>,
+    state: &mut VkState,
     keymap_str: &str,
 ) -> anyhow::Result<()> {
-    let bytes = keymap_str.as_bytes();
-    let fd = create_memfd_with_bytes(bytes)?;
-    // WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 = 1
-    vkbd.keymap(1, fd.as_fd(), bytes.len() as u32);
-    conn.roundtrip()?;
+    // WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 requires a NUL-terminated C string in the memfd.
+    let mut nul_terminated = keymap_str.as_bytes().to_vec();
+    if !nul_terminated.ends_with(&[0]) {
+        nul_terminated.push(0);
+    }
+    let size = nul_terminated.len() as u32;
+    let fd = create_memfd_with_bytes(&nul_terminated)?;
+    vkbd.keymap(1, fd.as_fd(), size);
+    event_queue.roundtrip(state)?;
     Ok(())
 }
 
@@ -291,6 +300,7 @@ fn create_memfd_with_bytes(data: &[u8]) -> anyhow::Result<OwnedFd> {
     let mut file = std::fs::File::from(fd);
     file.write_all(data)?;
     file.flush()?;
+    file.seek(SeekFrom::Start(0))?;
     Ok(OwnedFd::from(file))
 }
 
@@ -336,7 +346,7 @@ fn render_xkb_keymap(extra_keys: &[(u32, String)]) -> String {
 
     format!(
         r#"xkb_keymap {{
-    xkb_keycodes "(autocaps-vk)" {{
+    xkb_keycodes "autocaps-vk" {{
         minimum = 8;
         maximum = 255;
         <BKSP> = 22;
@@ -354,6 +364,7 @@ fn render_xkb_keymap(extra_keys: &[(u32, String)]) -> String {
         interpret Any+AnyOf(all) {{ action = SetMods(modifiers=modMapMods); }};
     }};
     xkb_symbols "autocaps" {{
+        name[group1]="AutoCaps VK";
         key <BKSP> {{ type = "ONE_LEVEL", [ BackSpace ] }};
         key <RTRN> {{ type = "ONE_LEVEL", [ Return ] }};
         key <SPCE> {{ type = "ONE_LEVEL", [ space ] }};
@@ -390,5 +401,22 @@ mod tests {
 
         let bksp_syms = keymap.key_get_syms_by_level(22u32.into(), 0, 0);
         assert_eq!(bksp_syms, &[xkb::Keysym::BackSpace]);
+        assert_eq!(keymap.layout_get_name(0), "AutoCaps VK");
+    }
+
+    #[test]
+    #[ignore = "requires live Wayland/Hyprland session"]
+    fn live_hyprland_accepts_vk_keymap_without_error() {
+        let mut vk = WaylandVirtualKeyboard::new();
+        assert!(vk.is_available(), "zwp_virtual_keyboard_v1 must connect");
+        let out = std::process::Command::new("hyprctl")
+            .args(["devices", "-j"])
+            .output()
+            .expect("hyprctl devices -j");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            stdout.contains("\"active_keymap\": \"AutoCaps VK\""),
+            "Expected Hyprland to report valid 'AutoCaps VK' keymap; got:\n{stdout}"
+        );
     }
 }
