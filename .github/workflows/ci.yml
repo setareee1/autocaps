@@ -65,7 +65,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: AutoCaps-ArchLinux-x64
-          path: dist-arch/*.pkg.tar.zst
+          path: |
+            dist-arch/*.pkg.tar.zst
+            !dist-arch/*-debug-*.pkg.tar.zst
 
   windows:
     name: Windows 10/11 (x64)

@@ -24,6 +24,7 @@ optdepends=(
     'hyprland: active window and keyboard layout IPC integration'
     'waybar: StatusNotifierItem tray integration'
 )
+options=('!debug')
 install=autocaps.install
 source=()
 sha256sums=()
