@@ -1,4 +1,4 @@
-# Maintainer: AutoCaps Contributors
+# Maintainer: setare <mivuuu@users.noreply.github.com>
 pkgname=autocaps
 pkgver=0.1.0
 pkgrel=1
@@ -32,6 +32,7 @@ build() {
     local srcdir_root="${startdir}/.."
     cd "${srcdir_root}"
 
+    export CARGO_TARGET_DIR="${srcdir}/target"
     cargo build --release --locked --workspace
 
     cmake -S "${srcdir_root}/gui" -B "${srcdir}/gui-build" -G Ninja \
@@ -43,6 +44,7 @@ build() {
 check() {
     local srcdir_root="${startdir}/.."
     cd "${srcdir_root}"
+    export CARGO_TARGET_DIR="${srcdir}/target"
     cargo test --release --locked --workspace
 }
 
@@ -50,8 +52,8 @@ package() {
     local srcdir_root="${startdir}/.."
 
     # Binaries
-    install -Dm755 "${srcdir_root}/target/release/autocapsd" "${pkgdir}/usr/bin/autocapsd"
-    install -Dm755 "${srcdir_root}/target/release/autocaps" "${pkgdir}/usr/bin/autocaps"
+    install -Dm755 "${srcdir}/target/release/autocapsd" "${pkgdir}/usr/bin/autocapsd"
+    install -Dm755 "${srcdir}/target/release/autocaps" "${pkgdir}/usr/bin/autocaps"
     DESTDIR="${pkgdir}" cmake --install "${srcdir}/gui-build"
 
     # Desktop entry & SVG icons
@@ -74,11 +76,10 @@ package() {
 
     # Docs & example configs
     install -Dm644 "${srcdir_root}/README.md" "${pkgdir}/usr/share/doc/autocaps/README.md"
+    install -Dm644 "${srcdir_root}/CHANGELOG.md" "${pkgdir}/usr/share/doc/autocaps/CHANGELOG.md"
     install -Dm644 "${srcdir_root}/packaging/hyprland-autocaps.conf" \
         "${pkgdir}/usr/share/doc/autocaps/hyprland-autocaps.conf"
     install -Dm644 "${srcdir_root}/packaging/waybar-autocaps.jsonc" \
         "${pkgdir}/usr/share/doc/autocaps/waybar-autocaps.jsonc"
-    if [ -f "${srcdir_root}/LICENSE" ]; then
-        install -Dm644 "${srcdir_root}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
-    fi
+    install -Dm644 "${srcdir_root}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
 }
