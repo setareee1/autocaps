@@ -6,54 +6,135 @@ RELEASES_API_URL="https://api.github.com/repos/${REPO_SLUG}/releases/latest"
 RELEASES_LATEST_PAGE="https://github.com/${REPO_SLUG}/releases/latest"
 PKG_NAME="autocaps"
 
+ACTION_MODE="" # "", "install", "update", "uninstall", "check"
 FORCE_REINSTALL=0
-CHECK_ONLY=0
-YES_MODE=1
+YES_MODE=0
+PURGE_CONFIG=0
+UI_LANG=""
+
+detect_default_lang() {
+    local cfg_file="${XDG_CONFIG_HOME:-$HOME/.config}/autocaps/config.toml"
+    local loc="${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}"
+    case "$loc" in
+        ru*|RU*)
+            UI_LANG="ru"
+            return 0
+            ;;
+    esac
+    if [ -r "$cfg_file" ] && grep -Eq '^[[:space:]]*language[[:space:]]*=[[:space:]]*"ru"' "$cfg_file" 2>/dev/null; then
+        UI_LANG="ru"
+        return 0
+    fi
+    UI_LANG="en"
+}
 
 usage() {
-    cat <<'EOF'
-AutoCaps Installer & Updater for Arch Linux (Wayland / Hyprland)
+    if [ "${UI_LANG:-en}" = "ru" ]; then
+        cat <<'EOF'
+Интерактивный установщик и менеджер AutoCaps для Arch Linux (Wayland / Hyprland)
+
+Использование:
+  curl -fsSL https://raw.githubusercontent.com/setareee1/autocaps/main/install.sh | bash
+  ./install.sh [опции]
+
+Опции:
+  --install        Установить AutoCaps (неинтерактивный режим для автоматизации)
+  --update         Обновить AutoCaps до последней стабильной версии
+  --uninstall      Удалить AutoCaps (настройки сохраняются, если не указан --purge)
+  --purge          Удалить пользовательские настройки при удалении
+  --check          Проверить установленную и последнюю версии и выйти
+  -y, --yes        Автоматически подтверждать запросы [Y/n] и pacman
+  -f, --force      Переустановить, даже если уже установлена актуальная версия
+  --lang <ru|en>   Выбрать язык интерфейса (ru или en)
+  -h, --help       Показать эту справку
+EOF
+    else
+        cat <<'EOF'
+Interactive AutoCaps Installer & Manager for Arch Linux (Wayland / Hyprland)
 
 Usage:
   curl -fsSL https://raw.githubusercontent.com/setareee1/autocaps/main/install.sh | bash
   ./install.sh [options]
 
 Options:
-  --check       Check the installed and latest stable versions without modifying the system
-  -f, --force   Reinstall even if the latest version is already installed
-  -y, --yes     Non-interactive pacman installation (default)
-  -h, --help    Show this help message
+  --install        Install AutoCaps (non-interactive automation mode)
+  --update         Update AutoCaps to the latest stable release
+  --uninstall      Uninstall AutoCaps (preserves config unless --purge is passed)
+  --purge          Remove user settings when uninstalling
+  --check          Check installed and latest stable versions and exit
+  -y, --yes        Automatically confirm [Y/n] and pacman prompts
+  -f, --force      Reinstall even if the latest version is already installed
+  --lang <ru|en>   Force interface language (ru or en)
+  -h, --help       Show this help message
 EOF
+    fi
 }
 
-while [ $# -gt 0 ]; do
-    case "$1" in
-        --force|-f)
-            FORCE_REINSTALL=1
-            ;;
-        --check)
-            CHECK_ONLY=1
-            ;;
-        --yes|-y)
-            YES_MODE=1
-            ;;
-        --help|-h)
-            usage
-            exit 0
-            ;;
-        *)
-            echo "Unknown option: $1" >&2
-            usage >&2
-            exit 2
-            ;;
-    esac
-    shift
-done
+parse_args() {
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --install)
+                ACTION_MODE="install"
+                ;;
+            --update)
+                ACTION_MODE="update"
+                ;;
+            --uninstall)
+                ACTION_MODE="uninstall"
+                ;;
+            --purge)
+                PURGE_CONFIG=1
+                ;;
+            --check)
+                ACTION_MODE="check"
+                ;;
+            --force|-f)
+                FORCE_REINSTALL=1
+                ;;
+            --yes|-y)
+                YES_MODE=1
+                ;;
+            --lang)
+                shift
+                [ $# -gt 0 ] || { echo "Missing value for --lang" >&2; exit 2; }
+                case "$1" in
+                    ru|en) UI_LANG="$1" ;;
+                    *) echo "Unsupported language '$1' (expected 'ru' or 'en')" >&2; exit 2 ;;
+                esac
+                ;;
+            --lang=*)
+                local val="${1#--lang=}"
+                case "$val" in
+                    ru|en) UI_LANG="$val" ;;
+                    *) echo "Unsupported language '$val' (expected 'ru' or 'en')" >&2; exit 2 ;;
+                esac
+                ;;
+            --help|-h)
+                usage
+                exit 0
+                ;;
+            *)
+                echo "Unknown option: $1" >&2
+                usage >&2
+                exit 2
+                ;;
+        esac
+        shift
+    done
 
-# Enable ANSI colors on interactive terminals unless NO_COLOR is set.
-if [ -z "${NO_COLOR:-}" ] && { [ -t 1 ] || [ -n "${FORCE_COLOR:-}" ]; }; then
+    if [ -z "$ACTION_MODE" ] && { [ "$YES_MODE" -eq 1 ] || [ "$FORCE_REINSTALL" -eq 1 ]; }; then
+        ACTION_MODE="update"
+    fi
+}
+
+detect_default_lang
+parse_args "$@"
+
+# Enable ANSI colors on interactive terminals (stdout or /dev/tty) unless NO_COLOR is set.
+if [ -z "${NO_COLOR:-}" ] && { [ -t 1 ] || [ -w /dev/tty ] || [ -n "${FORCE_COLOR:-}" ]; }; then
     C_RESET=$'\033[0m'
     C_BOLD=$'\033[1m'
+    C_CYAN=$'\033[1;36m'
     C_BLUE=$'\033[1;34m'
     C_GREEN=$'\033[1;32m'
     C_YELLOW=$'\033[1;33m'
@@ -62,6 +143,7 @@ if [ -z "${NO_COLOR:-}" ] && { [ -t 1 ] || [ -n "${FORCE_COLOR:-}" ]; }; then
 else
     C_RESET=""
     C_BOLD=""
+    C_CYAN=""
     C_BLUE=""
     C_GREEN=""
     C_YELLOW=""
@@ -69,15 +151,90 @@ else
     C_DIM=""
 fi
 
+msg() {
+    local en_msg="$1"
+    local ru_msg="$2"
+    if [ "$UI_LANG" = "ru" ]; then
+        printf '%s' "$ru_msg"
+    else
+        printf '%s' "$en_msg"
+    fi
+}
+
 step() { printf '%s==>%s %s%s%s\n' "$C_BLUE" "$C_RESET" "$C_BOLD" "$*" "$C_RESET"; }
 info() { printf '    %s\n' "$*"; }
 ok()   { printf '%s[OK]%s %s\n' "$C_GREEN" "$C_RESET" "$*"; }
 warn() { printf '%s[WARN]%s %s\n' "$C_YELLOW" "$C_RESET" "$*" >&2; }
-die()  { printf '%s[ERROR]%s %s\n' "$C_RED" "$C_RESET" "$*" >&2; exit 1; }
+err()  { printf '%s[ERROR]%s %s\n' "$C_RED" "$C_RESET" "$*" >&2; }
+die()  { err "$*"; exit 1; }
 
-require_cmd() {
-    local cmd="$1"
-    command -v "$cmd" >/dev/null 2>&1 || die "Required command not found: '$cmd'"
+TTY_FD=""
+setup_tty_input() {
+    if [ -n "$TTY_FD" ]; then
+        return 0
+    fi
+    if [ -r /dev/tty ] && { exec 3</dev/tty; } 2>/dev/null; then
+        TTY_FD=3
+    elif [ -t 0 ]; then
+        TTY_FD=0
+    else
+        return 1
+    fi
+    return 0
+}
+
+tty_read_line() {
+    local __var_name="$1"
+    local __prompt="$2"
+    printf '%s' "$__prompt"
+    if ! IFS= read -r "$__var_name" <&"$TTY_FD"; then
+        return 1
+    fi
+    return 0
+}
+
+confirm_yn() {
+    local prompt="$1"
+    local default_yes="${2:-1}"
+
+    if [ "$YES_MODE" -eq 1 ]; then
+        return 0
+    fi
+
+    setup_tty_input || die "$(msg \
+        "Interactive terminal (/dev/tty) unavailable; re-run with --yes for non-interactive use." \
+        "Интерактивный терминал (/dev/tty) недоступен; используйте флаг --yes для автоматического режима.")"
+
+    local reply=""
+    while true; do
+        if ! tty_read_line reply "$prompt"; then
+            return 1
+        fi
+        reply="$(printf '%s' "$reply" | tr -d '[:space:]')"
+        if [ -z "$reply" ]; then
+            [ "$default_yes" -eq 1 ] && return 0 || return 1
+        fi
+        case "$reply" in
+            y|Y|yes|YES|д|Д|да|ДА)
+                return 0
+                ;;
+            n|N|no|NO|н|Н|нет|НЕТ)
+                return 1
+                ;;
+            *)
+                warn "$(msg "Please enter Y or n." "Введите Y (да) или n (нет).")"
+                ;;
+        esac
+    done
+}
+
+pause_enter() {
+    if [ -z "$TTY_FD" ]; then
+        return 0
+    fi
+    local _dummy=""
+    printf '\n'
+    tty_read_line _dummy "${C_DIM}$(msg "Press Enter to return to the menu..." "Нажмите Enter, чтобы вернуться в меню...")${C_RESET} " || true
 }
 
 TMP_DIR=""
@@ -85,30 +242,36 @@ cleanup() {
     if [ -n "${TMP_DIR}" ] && [ -d "${TMP_DIR}" ]; then
         rm -rf -- "${TMP_DIR}"
     fi
+    if [ "${TTY_FD:-}" = "3" ]; then
+        exec 3<&- || true
+    fi
 }
 trap cleanup EXIT
 
-detect_platform() {
-    local os_name
-    os_name="$(uname -s)"
-    [ "$os_name" = "Linux" ] || die "Unsupported operating system: ${os_name}. This installer targets Arch Linux."
+require_cmd() {
+    local cmd="$1"
+    command -v "$cmd" >/dev/null 2>&1 || die "$(msg "Required command not found: '$cmd'" "Не найдена обязательная команда: '$cmd'")"
+}
 
-    local raw_arch
-    raw_arch="$(uname -m)"
-    case "$raw_arch" in
-        x86_64|amd64)
-            ARCH="x86_64"
-            ;;
-        aarch64|arm64)
-            ARCH="aarch64"
-            ;;
-        *)
-            die "Unsupported CPU architecture: ${raw_arch}. Supported architectures: x86_64."
-            ;;
+semver_valid() {
+    printf '%s' "$1" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'
+}
+
+strip_pkgrel() {
+    printf '%s' "$1" | sed -E 's/-[0-9]+$//'
+}
+
+detect_platform_info() {
+    OS_NAME="$(uname -s)"
+    RAW_ARCH="$(uname -m)"
+    case "$RAW_ARCH" in
+        x86_64|amd64) ARCH="x86_64" ;;
+        aarch64|arm64) ARCH="aarch64" ;;
+        *) ARCH="$RAW_ARCH" ;;
     esac
 
     DISTRO_ID="unknown"
-    DISTRO_NAME="Linux"
+    DISTRO_NAME="$OS_NAME"
     local distro_like=""
     if [ -r /etc/os-release ]; then
         # shellcheck disable=SC1091
@@ -116,6 +279,25 @@ detect_platform() {
         DISTRO_ID="${ID:-unknown}"
         DISTRO_NAME="${PRETTY_NAME:-${NAME:-$DISTRO_ID}}"
         distro_like="${ID_LIKE:-}"
+    fi
+
+    PLATFORM_SUPPORTED=1
+    PLATFORM_ERR=""
+
+    if [ "$OS_NAME" != "Linux" ]; then
+        PLATFORM_SUPPORTED=0
+        PLATFORM_ERR="$(msg \
+            "Unsupported operating system: ${OS_NAME}. This installer targets Arch Linux." \
+            "Неподдерживаемая ОС: ${OS_NAME}. Установщик предназначен для Arch Linux.")"
+        return 0
+    fi
+
+    if [ "$ARCH" != "x86_64" ] && [ "$ARCH" != "aarch64" ]; then
+        PLATFORM_SUPPORTED=0
+        PLATFORM_ERR="$(msg \
+            "Unsupported CPU architecture: ${RAW_ARCH}. Supported architecture: x86_64." \
+            "Неподдерживаемая архитектура CPU: ${RAW_ARCH}. Поддерживается x86_64.")"
+        return 0
     fi
 
     local is_arch=0
@@ -129,33 +311,40 @@ detect_platform() {
     fi
 
     if [ "$is_arch" -ne 1 ] || ! command -v pacman >/dev/null 2>&1; then
-        die "Unsupported distribution: ${DISTRO_NAME} (${DISTRO_ID}). Prebuilt Linux packages require Arch Linux or an Arch-based distro with pacman. On other Linux distros, build from source per README.md."
+        PLATFORM_SUPPORTED=0
+        PLATFORM_ERR="$(msg \
+            "Unsupported distribution: ${DISTRO_NAME} (${DISTRO_ID}). Prebuilt Linux packages require Arch Linux or an Arch-based distro with pacman." \
+            "Неподдерживаемый дистрибутив: ${DISTRO_NAME} (${DISTRO_ID}). Готовые пакеты Linux предназначены для Arch Linux и совместимых систем с pacman.")"
     fi
 }
 
-semver_valid() {
-    printf '%s' "$1" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'
+ensure_supported_platform() {
+    [ "$PLATFORM_SUPPORTED" -eq 1 ] || { err "$PLATFORM_ERR"; return 1; }
+    return 0
 }
 
-strip_pkgrel() {
-    printf '%s' "$1" | sed -E 's/-[0-9]+$//'
-}
+fetch_latest_release_soft() {
+    LATEST_TAG=""
+    LATEST_VER=""
+    PKG_URL=""
+    PKG_FILENAME=""
+    CHECKSUM_URL=""
+    RELEASE_FETCH_ERR=""
 
-fetch_latest_release() {
     local api_json=""
     local tag_name=""
 
-    if api_json="$(curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 30 \
+    if api_json="$(curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 25 \
         -H "Accept: application/vnd.github+json" \
         -H "User-Agent: AutoCaps-Installer" \
         "${RELEASES_API_URL}" 2>/dev/null)"; then
         tag_name="$(printf '%s' "$api_json" | grep -oE '"tag_name"[[:space:]]*:[[:space:]]*"[^"]+"' | head -n1 | sed -E 's/.*"([^"]+)"$/\1/')"
     fi
 
-    # Resilient fallback via GitHub /releases/latest redirect if the REST API is rate-limited.
+    # Fallback via GitHub /releases/latest redirect if the REST API is rate-limited.
     if [ -z "$tag_name" ]; then
         local effective_url=""
-        effective_url="$(curl -fsSLI --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 30 \
+        effective_url="$(curl -fsSLI --proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 25 \
             -o /dev/null -w '%{url_effective}' "${RELEASES_LATEST_PAGE}" 2>/dev/null || true)"
         case "$effective_url" in
             */releases/tag/*)
@@ -165,16 +354,23 @@ fetch_latest_release() {
         esac
     fi
 
-    [ -n "$tag_name" ] || die "Failed to determine the latest stable release from GitHub Releases."
+    if [ -z "$tag_name" ]; then
+        RELEASE_FETCH_ERR="$(msg \
+            "Failed to query latest stable release from GitHub Releases." \
+            "Не удалось получить последний стабильный релиз с GitHub Releases.")"
+        return 1
+    fi
 
     LATEST_TAG="$tag_name"
     LATEST_VER="${tag_name#v}"
     LATEST_VER="${LATEST_VER#V}"
-    semver_valid "$LATEST_VER" || die "Latest release tag '${LATEST_TAG}' is not a valid stable SemVer tag."
-
-    PKG_URL=""
-    CHECKSUM_URL=""
-    PKG_FILENAME=""
+    if ! semver_valid "$LATEST_VER"; then
+        LATEST_VER=""
+        RELEASE_FETCH_ERR="$(msg \
+            "Latest release tag '${LATEST_TAG}' is not a valid stable SemVer tag." \
+            "Тег релиза '${LATEST_TAG}' не является корректной стабильной версией SemVer.")"
+        return 1
+    fi
 
     if [ -n "$api_json" ]; then
         local urls
@@ -185,7 +381,10 @@ fetch_latest_release() {
 
     if [ -z "$PKG_URL" ]; then
         if [ "$ARCH" != "x86_64" ]; then
-            die "No prebuilt package for architecture '${ARCH}' found in release ${LATEST_TAG}."
+            RELEASE_FETCH_ERR="$(msg \
+                "No prebuilt package for architecture '${ARCH}' found in release ${LATEST_TAG}." \
+                "В релизе ${LATEST_TAG} отсутствует готовый пакет для архитектуры '${ARCH}'.")"
+            return 1
         fi
         PKG_FILENAME="${PKG_NAME}-${LATEST_VER}-1-${ARCH}.pkg.tar.zst"
         PKG_URL="https://github.com/${REPO_SLUG}/releases/download/${LATEST_TAG}/${PKG_FILENAME}"
@@ -196,6 +395,7 @@ fetch_latest_release() {
     if [ -z "$CHECKSUM_URL" ]; then
         CHECKSUM_URL="https://github.com/${REPO_SLUG}/releases/download/${LATEST_TAG}/SHA256SUMS.txt"
     fi
+    return 0
 }
 
 detect_existing_installation() {
@@ -256,6 +456,11 @@ detect_existing_installation() {
             INSTALLED_VER="$("$bin_path" --version 2>/dev/null | awk '{print $2}' | head -n1 || true)"
         fi
     fi
+
+    IS_INSTALLED=0
+    if [ -n "$PACMAN_INSTALLED_VER" ] || [ "$HAS_LEGACY" -eq 1 ]; then
+        IS_INSTALLED=1
+    fi
 }
 
 setup_sudo() {
@@ -266,13 +471,16 @@ setup_sudo() {
     require_cmd sudo
     SUDO="sudo"
     if ! sudo -n true 2>/dev/null; then
-        info "Administrator privileges (sudo) are required for package installation."
+        info "$(msg \
+            "Administrator privileges (sudo) are required for package changes." \
+            "Для изменения системных пакетов требуются права администратора (sudo).")"
         if [ -r /dev/tty ]; then
-            sudo -v < /dev/tty || die "sudo authentication failed."
+            sudo -v < /dev/tty || { err "$(msg "sudo authentication failed." "Не удалось выполнить аутентификацию sudo.")"; return 1; }
         else
-            sudo -v || die "sudo authentication failed."
+            sudo -v || { err "$(msg "sudo authentication failed." "Не удалось выполнить аутентификацию sudo.")"; return 1; }
         fi
     fi
+    return 0
 }
 
 verify_checksum() {
@@ -283,18 +491,28 @@ verify_checksum() {
 
     local expected_line=""
     expected_line="$(grep -E "[[:space:]](\./)?${pkg_basename}$" "$sums_file" | head -n1 || true)"
-    [ -n "$expected_line" ] || die "SHA256 entry for '${pkg_basename}' not found in SHA256SUMS.txt."
+    [ -n "$expected_line" ] || {
+        err "$(msg "SHA256 entry for '${pkg_basename}' not found in SHA256SUMS.txt." "Запись SHA256 для '${pkg_basename}' не найдена в SHA256SUMS.txt.")"
+        return 1
+    }
 
     local expected_hash
     expected_hash="$(printf '%s' "$expected_line" | awk '{print tolower($1)}')"
-    printf '%s' "$expected_hash" | grep -Eq '^[0-9a-f]{64}$' || die "Malformed SHA256 checksum for '${pkg_basename}'."
+    printf '%s' "$expected_hash" | grep -Eq '^[0-9a-f]{64}$' || {
+        err "$(msg "Malformed SHA256 checksum for '${pkg_basename}'." "Некорректная контрольная сумма SHA256 для '${pkg_basename}'.")"
+        return 1
+    }
 
     local actual_hash
     actual_hash="$(sha256sum "$pkg_file" | awk '{print tolower($1)}')"
     if [ "$actual_hash" != "$expected_hash" ]; then
-        die "SHA256 verification failed for ${pkg_basename} (expected ${expected_hash}, got ${actual_hash})."
+        err "$(msg \
+            "SHA256 verification failed for ${pkg_basename} (expected ${expected_hash}, got ${actual_hash})." \
+            "Ошибка проверки SHA256 для ${pkg_basename} (ожидалось ${expected_hash}, получено ${actual_hash}).")"
+        return 1
     fi
-    ok "SHA256 verified (${actual_hash})"
+    ok "$(msg "SHA256 verified (${actual_hash})" "Контрольная сумма SHA256 подтверждена (${actual_hash})")"
+    return 0
 }
 
 user_systemctl() {
@@ -319,83 +537,124 @@ has_user_systemd() {
     command -v systemctl >/dev/null 2>&1 && user_systemctl show-environment >/dev/null 2>&1
 }
 
-main() {
-    require_cmd curl
-    require_cmd sha256sum
-    require_cmd grep
-    require_cmd sed
-    require_cmd awk
-    require_cmd mktemp
-
-    step "Detecting system platform..."
-    detect_platform
-    info "OS: ${DISTRO_NAME} (${DISTRO_ID}), Architecture: ${ARCH}"
-
-    step "Checking installed AutoCaps version..."
-    detect_existing_installation
-    if [ -n "$PACMAN_INSTALLED_FULL" ]; then
-        info "Installed package: ${PKG_NAME} ${PACMAN_INSTALLED_FULL}"
-    elif [ "$HAS_LEGACY" -eq 1 ]; then
-        info "Detected legacy source installation (/usr/local)${INSTALLED_VER:+, version ${INSTALLED_VER}}"
-    else
-        info "AutoCaps is not currently installed"
-    fi
-
-    step "Querying latest stable release from GitHub..."
-    fetch_latest_release
-    ok "Latest stable release: v${LATEST_VER}"
-
-    if [ "$CHECK_ONLY" -eq 1 ]; then
-        if [ -n "$INSTALLED_VER" ] && [ "$INSTALLED_VER" = "$LATEST_VER" ] && [ "$HAS_LEGACY" -eq 0 ]; then
-            ok "AutoCaps v${LATEST_VER} is up to date."
-        elif [ "$HAS_LEGACY" -eq 1 ]; then
-            if [ "$INSTALLED_VER" = "$LATEST_VER" ]; then
-                info "Migration available: legacy source installation (v${INSTALLED_VER}) -> Arch package v${LATEST_VER}"
-            else
-                info "Migration & update available: legacy source installation${INSTALLED_VER:+ (v${INSTALLED_VER})} -> Arch package v${LATEST_VER}"
+clean_legacy_user_files() {
+    local systemd_ok="$1"
+    if [ -n "$LEGACY_USER_UNIT" ]; then
+        info "$(msg "Removing legacy user systemd unit: ${LEGACY_USER_UNIT}" "Удаление старого пользовательского systemd-юнита: ${LEGACY_USER_UNIT}")"
+        if [ "$systemd_ok" -eq 1 ]; then
+            user_systemctl disable autocaps.service >/dev/null 2>&1 || true
+        fi
+        rm -f -- "$LEGACY_USER_UNIT"
+        local wants_link
+        for wants_link in "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"/*.wants/autocaps.service; do
+            if [ -L "$wants_link" ] && [ ! -e "$wants_link" ]; then
+                rm -f -- "$wants_link"
             fi
-        elif [ -n "$INSTALLED_VER" ]; then
-            info "Update available: v${INSTALLED_VER} -> v${LATEST_VER}"
-        else
-            info "Available to install: v${LATEST_VER}"
-        fi
-        exit 0
+        done
     fi
+    if [ -n "$LEGACY_USER_DBUS" ]; then
+        info "$(msg "Removing legacy user D-Bus service: ${LEGACY_USER_DBUS}" "Удаление старого пользовательского D-Bus сервиса: ${LEGACY_USER_DBUS}")"
+        rm -f -- "$LEGACY_USER_DBUS"
+    fi
+}
 
-    if [ "$FORCE_REINSTALL" -eq 0 ] && [ "$HAS_LEGACY" -eq 0 ] && [ "$PACMAN_INSTALLED_VER" = "$LATEST_VER" ]; then
-        local config_file="${XDG_CONFIG_HOME:-$HOME/.config}/autocaps/config.toml"
-        ok "AutoCaps v${LATEST_VER} is already installed and up to date."
-        if [ -f "$config_file" ]; then
-            info "User settings & exclusions preserved at ${config_file}"
+perform_install_or_update() {
+    local mode="$1" # "install" or "update"
+    ensure_supported_platform || return 1
+
+    detect_existing_installation
+    step "$(msg "Querying latest stable release from GitHub..." "Получение информации о последнем стабильном релизе...")"
+    fetch_latest_release_soft || { err "$RELEASE_FETCH_ERR"; return 1; }
+    ok "$(msg "Latest stable release: v${LATEST_VER}" "Последний стабильный релиз: v${LATEST_VER}")"
+
+    if [ "$mode" = "update" ] && [ "$IS_INSTALLED" -eq 0 ]; then
+        info "$(msg "AutoCaps is not currently installed." "AutoCaps сейчас не установлен.")"
+        if ! confirm_yn "$(msg \
+            "Install AutoCaps v${LATEST_VER} instead? [Y/n]: " \
+            "Установить AutoCaps v${LATEST_VER}? [Y/n]: ")" 1; then
+            info "$(msg "Operation cancelled." "Операция отменена.")"
+            return 0
         fi
-        exit 0
+        mode="install"
+    elif [ "$FORCE_REINSTALL" -eq 0 ] && [ "$HAS_LEGACY" -eq 0 ] && [ "$PACMAN_INSTALLED_VER" = "$LATEST_VER" ]; then
+        local config_file="${XDG_CONFIG_HOME:-$HOME/.config}/autocaps/config.toml"
+        ok "$(msg "AutoCaps v${LATEST_VER} is already installed and up to date." "Установлена актуальная версия AutoCaps v${LATEST_VER}.")"
+        if [ -f "$config_file" ]; then
+            info "$(msg "User settings preserved at ${config_file}" "Пользовательские настройки сохранены: ${config_file}")"
+        fi
+        if [ "$mode" = "install" ] && [ "$YES_MODE" -eq 0 ]; then
+            if ! confirm_yn "$(msg \
+                "Reinstall AutoCaps v${LATEST_VER} anyway? [Y/n]: " \
+                "Переустановить AutoCaps v${LATEST_VER}? [Y/n]: ")" 1; then
+                info "$(msg "Operation cancelled." "Операция отменена.")"
+                return 0
+            fi
+        else
+            return 0
+        fi
+    else
+        # Summarize action and ask confirmation BEFORE downloading or invoking sudo.
+        if [ "$HAS_LEGACY" -eq 1 ]; then
+            info "$(msg \
+                "Planned action: migrate legacy /usr/local installation${INSTALLED_VER:+ (v${INSTALLED_VER})} -> Arch package v${LATEST_VER}" \
+                "План: миграция старой установки из /usr/local${INSTALLED_VER:+ (v${INSTALLED_VER})} -> пакет Arch v${LATEST_VER}")"
+        elif [ -n "$PACMAN_INSTALLED_VER" ]; then
+            info "$(msg \
+                "Planned action: update AutoCaps v${PACMAN_INSTALLED_VER} -> v${LATEST_VER}" \
+                "План: обновление AutoCaps v${PACMAN_INSTALLED_VER} -> v${LATEST_VER}")"
+        else
+            info "$(msg \
+                "Planned action: install AutoCaps v${LATEST_VER} via pacman" \
+                "План: установка AutoCaps v${LATEST_VER} через pacman")"
+        fi
+
+        local prompt_text
+        if [ "$mode" = "install" ]; then
+            prompt_text="$(msg \
+                "Proceed with installing AutoCaps v${LATEST_VER}? [Y/n]: " \
+                "Установить AutoCaps v${LATEST_VER}? [Y/n]: ")"
+        else
+            prompt_text="$(msg \
+                "Proceed with updating AutoCaps to v${LATEST_VER}? [Y/n]: " \
+                "Обновить AutoCaps до v${LATEST_VER}? [Y/n]: ")"
+        fi
+
+        if ! confirm_yn "$prompt_text" 1; then
+            info "$(msg "Cancelled before download." "Отменено до скачивания пакета.")"
+            return 0
+        fi
     fi
 
     if [ "$(id -u)" -eq 0 ] && [ -z "${SUDO_USER:-}" ]; then
-        warn "Running as root without SUDO_USER; per-user systemd service restart may require manual 'systemctl --user enable --now autocaps.service'."
+        warn "$(msg \
+            "Running as root without SUDO_USER; per-user systemd service may require manual start." \
+            "Запуск от root без SUDO_USER; может потребоваться ручной запуск пользовательского сервиса systemd.")"
     fi
 
+    if [ -n "${TMP_DIR}" ] && [ -d "${TMP_DIR}" ]; then
+        rm -rf -- "${TMP_DIR}"
+        TMP_DIR=""
+    fi
     TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/autocaps-install.XXXXXX")"
     local pkg_path="${TMP_DIR}/${PKG_FILENAME}"
     local sums_path="${TMP_DIR}/SHA256SUMS.txt"
 
-    step "Downloading ${PKG_FILENAME} and SHA256SUMS.txt..."
+    step "$(msg "Downloading ${PKG_FILENAME} and SHA256SUMS.txt..." "Скачивание ${PKG_FILENAME} и SHA256SUMS.txt...")"
     curl -fSL --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 180 \
         -A "AutoCaps-Installer" -o "$sums_path" "$CHECKSUM_URL" \
-        || die "Failed to download SHA256SUMS.txt from ${CHECKSUM_URL}"
+        || { err "$(msg "Failed to download SHA256SUMS.txt" "Не удалось скачать SHA256SUMS.txt")"; return 1; }
     curl -fSL --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 300 \
         -A "AutoCaps-Installer" -o "$pkg_path" "$PKG_URL" \
-        || die "Failed to download ${PKG_FILENAME} from ${PKG_URL}"
+        || { err "$(msg "Failed to download ${PKG_FILENAME}" "Не удалось скачать ${PKG_FILENAME}")"; return 1; }
 
-    step "Verifying SHA256 checksum..."
-    verify_checksum "$sums_path" "$pkg_path"
+    step "$(msg "Verifying SHA256 checksum..." "Проверка контрольной суммы SHA256...")"
+    verify_checksum "$sums_path" "$pkg_path" || return 1
 
     local config_file="${XDG_CONFIG_HOME:-$HOME/.config}/autocaps/config.toml"
     if [ -f "$config_file" ]; then
-        ok "Preserving user configuration and exclusions at ${config_file}"
+        ok "$(msg "Preserving user settings and exclusions at ${config_file}" "Пользовательские настройки и исключения сохранены: ${config_file}")"
     fi
 
-    # Snapshot runtime/systemd state before stopping processes and installing.
     local systemd_ok=0
     local was_enabled=0
     local was_active=0
@@ -417,7 +676,7 @@ main() {
     fi
 
     if [ "$was_running" -eq 1 ] || [ "$HAS_LEGACY" -eq 1 ]; then
-        step "Stopping running AutoCaps processes before update..."
+        step "$(msg "Stopping running AutoCaps processes..." "Остановка работающих процессов AutoCaps...")"
         if [ "$systemd_ok" -eq 1 ]; then
             user_systemctl stop autocaps.service >/dev/null 2>&1 || true
         fi
@@ -425,79 +684,334 @@ main() {
         pkill -u "$uid_self" -x autocaps-gui >/dev/null 2>&1 || true
     fi
 
-    # Clean user-level legacy unit/dbus files pointing to /usr/local/bin/autocapsd.
-    if [ -n "$LEGACY_USER_UNIT" ]; then
-        info "Removing legacy user systemd unit overriding system unit: ${LEGACY_USER_UNIT}"
-        if [ "$systemd_ok" -eq 1 ]; then
-            user_systemctl disable autocaps.service >/dev/null 2>&1 || true
-        fi
-        rm -f -- "$LEGACY_USER_UNIT"
-        local wants_link
-        for wants_link in "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"/*.wants/autocaps.service; do
-            if [ -L "$wants_link" ] && [ ! -e "$wants_link" ]; then
-                rm -f -- "$wants_link"
-            fi
-        done
-    fi
-    if [ -n "$LEGACY_USER_DBUS" ]; then
-        info "Removing legacy user D-Bus service overriding system service: ${LEGACY_USER_DBUS}"
-        rm -f -- "$LEGACY_USER_DBUS"
-    fi
+    clean_legacy_user_files "$systemd_ok"
 
-    step "Authenticating for Arch package installation..."
-    setup_sudo
+    step "$(msg "Authenticating for Arch package installation..." "Запрос прав для установки пакета через pacman...")"
+    setup_sudo || return 1
 
     if [ "${#LEGACY_ROOT_FILES[@]}" -gt 0 ]; then
-        step "Migrating from source installation (removing old /usr/local and /etc files)..."
+        step "$(msg "Migrating from source installation (removing old /usr/local and /etc files)..." "Миграция со старой установки (удаление старых файлов в /usr/local и /etc)...")"
         ${SUDO} rm -f -- "${LEGACY_ROOT_FILES[@]}"
         if command -v gtk-update-icon-cache >/dev/null 2>&1 && [ -d /usr/local/share/icons/hicolor ]; then
             ${SUDO} gtk-update-icon-cache -f -t /usr/local/share/icons/hicolor >/dev/null 2>&1 || true
         fi
-        ok "Legacy files cleaned cleanly (no conflicting binaries remain)."
+        ok "$(msg "Legacy files cleaned cleanly (no conflicting binaries remain)." "Старые файлы удалены без конфликтующих бинарников.")"
     fi
 
-    step "Installing ${PKG_FILENAME} via pacman..."
-    local pacman_flags=(-U)
-    if [ "$YES_MODE" -eq 1 ]; then
-        pacman_flags+=(--noconfirm)
-    fi
-    ${SUDO} pacman "${pacman_flags[@]}" "$pkg_path" || die "pacman installation failed."
+    step "$(msg "Installing ${PKG_FILENAME} via pacman..." "Установка ${PKG_FILENAME} через pacman...")"
+    ${SUDO} pacman -U --noconfirm "$pkg_path" || { err "$(msg "pacman installation failed." "Ошибка установки через pacman.")"; return 1; }
     hash -r
 
     local active_bin
     active_bin="$(command -v autocaps || true)"
     if [ "$active_bin" != "/usr/bin/autocaps" ]; then
-        warn "PATH resolved 'autocaps' to '${active_bin:-missing}' instead of '/usr/bin/autocaps'."
+        warn "$(msg \
+            "PATH resolved 'autocaps' to '${active_bin:-missing}' instead of '/usr/bin/autocaps'." \
+            "PATH указывает на '${active_bin:-missing}' вместо '/usr/bin/autocaps'.")"
     fi
-    ok "Installed $(/usr/bin/autocaps --version 2>/dev/null || echo "${PKG_NAME} ${LATEST_VER}") at /usr/bin/"
+    ok "$(msg "Installed" "Установлено"): $(/usr/bin/autocaps --version 2>/dev/null || echo "${PKG_NAME} ${LATEST_VER}") (/usr/bin/)"
 
     if [ "$systemd_ok" -eq 1 ]; then
-        step "Reloading and starting background service..."
+        step "$(msg "Reloading and starting background service..." "Перезагрузка конфигурации и запуск фоновой службы...")"
         user_systemctl daemon-reload >/dev/null 2>&1 || true
         if [ -z "$PACMAN_INSTALLED_VER" ] && [ "$HAS_LEGACY" -eq 0 ]; then
-            # Fresh install: enable and start user service automatically.
-            user_systemctl enable --now autocaps.service || warn "Could not enable autocaps.service automatically."
+            user_systemctl enable --now autocaps.service || warn "$(msg "Could not enable autocaps.service automatically." "Не удалось автоматически включить autocaps.service.")"
         else
-            # Upgrade or migration: preserve enablement and restart background service.
             if [ "$was_enabled" -eq 1 ]; then
                 user_systemctl enable autocaps.service >/dev/null 2>&1 || true
             fi
             if [ "$was_active" -eq 1 ] || [ "$was_running" -eq 1 ] || [ "$was_enabled" -eq 1 ]; then
-                user_systemctl restart autocaps.service || warn "Could not restart autocaps.service automatically."
+                user_systemctl restart autocaps.service || warn "$(msg "Could not restart autocaps.service automatically." "Не удалось автоматически перезапустить autocaps.service.")"
             fi
         fi
         if user_systemctl is-active autocaps.service >/dev/null 2>&1; then
-            ok "autocaps.service is running."
+            ok "$(msg "autocaps.service is running." "Служба autocaps.service запущена.")"
         fi
     else
-        warn "No active systemd user session detected; start manually with: systemctl --user enable --now autocaps.service"
+        warn "$(msg \
+            "No active systemd user session detected; start manually: systemctl --user enable --now autocaps.service" \
+            "Пользовательская сессия systemd не активна; запустите вручную: systemctl --user enable --now autocaps.service")"
     fi
 
     printf '\n'
-    ok "AutoCaps v${LATEST_VER} installation complete!"
-    info "Check status:  autocaps status"
-    info "Open settings: autocaps settings"
-    info "Future updates: autocaps update"
+    ok "$(msg "AutoCaps v${LATEST_VER} is ready!" "AutoCaps v${LATEST_VER} готов к работе!")"
+    info "$(msg "Check status:  autocaps status" "Статус службы: autocaps status")"
+    info "$(msg "Open settings: autocaps settings" "Настройки GUI: autocaps settings")"
+    return 0
 }
 
-main "$@"
+perform_uninstall() {
+    detect_existing_installation
+
+    local config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/autocaps"
+    local hypr_conf="${XDG_CONFIG_HOME:-$HOME/.config}/hypr/conf.d/autocaps.conf"
+
+    if [ "$IS_INSTALLED" -eq 0 ]; then
+        info "$(msg "AutoCaps does not appear to be installed." "AutoCaps не установлен в системе.")"
+        if [ -d "$config_dir" ]; then
+            info "$(msg "Note: configuration directory still exists at ${config_dir}" "Примечание: каталог настроек сохранён в ${config_dir}")"
+        fi
+        return 0
+    fi
+
+    if ! confirm_yn "$(msg \
+        "Are you sure you want to uninstall AutoCaps? [Y/n]: " \
+        "Удалить AutoCaps из системы? [Y/n]: ")" 1; then
+        info "$(msg "Uninstall cancelled." "Удаление отменено.")"
+        return 0
+    fi
+
+    local keep_config=1
+    if [ "$PURGE_CONFIG" -eq 1 ]; then
+        keep_config=0
+    elif [ "$YES_MODE" -eq 1 ]; then
+        keep_config=1
+    elif [ -d "$config_dir" ] || [ -f "$hypr_conf" ]; then
+        if confirm_yn "$(msg \
+            "Keep user settings and exclusions (${config_dir})? [Y/n]: " \
+            "Сохранить пользовательские настройки и исключения (${config_dir})? [Y/n]: ")" 1; then
+            keep_config=1
+        else
+            keep_config=0
+        fi
+    fi
+
+    local systemd_ok=0
+    local uid_self
+    uid_self="$(id -u)"
+    if has_user_systemd; then
+        systemd_ok=1
+        step "$(msg "Stopping and disabling autocaps.service..." "Остановка и отключение службы autocaps.service...")"
+        user_systemctl disable --now autocaps.service >/dev/null 2>&1 || true
+    fi
+    pkill -u "$uid_self" -x autocapsd >/dev/null 2>&1 || true
+    pkill -u "$uid_self" -x autocaps-gui >/dev/null 2>&1 || true
+
+    clean_legacy_user_files "$systemd_ok"
+    local wants_link
+    for wants_link in "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"/*.wants/autocaps.service; do
+        if [ -L "$wants_link" ]; then
+            rm -f -- "$wants_link"
+        fi
+    done
+    if [ "$systemd_ok" -eq 1 ]; then
+        user_systemctl daemon-reload >/dev/null 2>&1 || true
+    fi
+
+    if [ -n "$PACMAN_INSTALLED_VER" ] || [ "${#LEGACY_ROOT_FILES[@]}" -gt 0 ]; then
+        step "$(msg "Authenticating for system package removal..." "Запрос прав для удаления системных файлов...")"
+        setup_sudo || return 1
+    fi
+
+    if [ -n "$PACMAN_INSTALLED_VER" ]; then
+        step "$(msg "Removing ${PKG_NAME} package via pacman..." "Удаление пакета ${PKG_NAME} через pacman...")"
+        ${SUDO} pacman -R --noconfirm "${PKG_NAME}" || { err "$(msg "pacman removal failed." "Ошибка удаления пакета через pacman.")"; return 1; }
+    fi
+
+    if [ "${#LEGACY_ROOT_FILES[@]}" -gt 0 ]; then
+        step "$(msg "Removing legacy /usr/local and /etc files..." "Удаление старых файлов из /usr/local и /etc...")"
+        ${SUDO} rm -f -- "${LEGACY_ROOT_FILES[@]}"
+        if command -v gtk-update-icon-cache >/dev/null 2>&1 && [ -d /usr/local/share/icons/hicolor ]; then
+            ${SUDO} gtk-update-icon-cache -f -t /usr/local/share/icons/hicolor >/dev/null 2>&1 || true
+        fi
+    fi
+
+    if [ "$keep_config" -eq 0 ]; then
+        step "$(msg "Removing user settings..." "Удаление пользовательских настроек...")"
+        rm -rf -- "$config_dir"
+        rm -f -- "$hypr_conf"
+        ok "$(msg "User settings removed." "Пользовательские настройки удалены.")"
+    elif [ -d "$config_dir" ]; then
+        ok "$(msg "User settings preserved at ${config_dir}" "Пользовательские настройки сохранены в ${config_dir}")"
+    fi
+
+    ok "$(msg "AutoCaps uninstalled." "AutoCaps удалён.")"
+    return 0
+}
+
+perform_check_updates() {
+    detect_existing_installation
+    step "$(msg "Checking GitHub Releases..." "Проверка обновлений на GitHub Releases...")"
+    fetch_latest_release_soft || { err "$RELEASE_FETCH_ERR"; return 1; }
+
+    if [ -n "$PACMAN_INSTALLED_VER" ] && [ "$PACMAN_INSTALLED_VER" = "$LATEST_VER" ] && [ "$HAS_LEGACY" -eq 0 ]; then
+        ok "$(msg "AutoCaps v${LATEST_VER} is up to date." "Установлена актуальная версия AutoCaps v${LATEST_VER}.")"
+    elif [ "$HAS_LEGACY" -eq 1 ]; then
+        if [ "$INSTALLED_VER" = "$LATEST_VER" ]; then
+            info "$(msg \
+                "Migration available: legacy source installation (v${INSTALLED_VER}) -> Arch package v${LATEST_VER}" \
+                "Доступна миграция: старая установка из исходников (v${INSTALLED_VER}) -> пакет Arch v${LATEST_VER}")"
+        else
+            info "$(msg \
+                "Migration & update available: legacy source installation${INSTALLED_VER:+ (v${INSTALLED_VER})} -> Arch package v${LATEST_VER}" \
+                "Доступны миграция и обновление: старая установка${INSTALLED_VER:+ (v${INSTALLED_VER})} -> пакет Arch v${LATEST_VER}")"
+        fi
+    elif [ -n "$INSTALLED_VER" ]; then
+        info "$(msg "Update available: v${INSTALLED_VER} -> v${LATEST_VER}" "Доступно обновление: v${INSTALLED_VER} -> v${LATEST_VER}")"
+    else
+        info "$(msg "Not installed. Latest stable release: v${LATEST_VER}" "AutoCaps не установлен. Последний стабильный релиз: v${LATEST_VER}")"
+    fi
+    return 0
+}
+
+print_kv() {
+    local label="$1"
+    local value="$2"
+    local char_len=${#label}
+    local pad=$((24 - char_len))
+    local spaces=""
+    if [ "$pad" -gt 0 ]; then
+        printf -v spaces '%*s' "$pad" ""
+    fi
+    printf '  %s%s%s%s %s\n' "$C_DIM" "$label" "$C_RESET" "$spaces" "$value"
+}
+
+print_banner_and_menu() {
+    detect_existing_installation
+    printf '\n'
+    printf '%s' "$C_CYAN"
+    cat <<'EOF'
+    _         _         ____
+   / \  _   _| |_ ___  / ___|__ _ _ __  ___
+  / _ \| | | | __/ _ \| |   / _` | '_ \/ __|
+ / ___ \ |_| | || (_) | |__| (_| | |_) \__ \
+/_/   \_\__,_|\__\___/ \____\__,_| .__/|___/
+                                 |_|
+EOF
+    printf '%s' "$C_RESET"
+    printf '%s━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━%s\n' "$C_BLUE" "$C_RESET"
+    printf '  %s%s%s\n' "$C_BOLD" "$(msg "AutoCaps Installer & Manager (Arch Linux / Hyprland)" "Установщик и менеджер AutoCaps (Arch Linux / Hyprland)")" "$C_RESET"
+    printf '%s━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━%s\n' "$C_BLUE" "$C_RESET"
+
+    local sys_badge="${DISTRO_NAME} (${ARCH})"
+    if [ "$PLATFORM_SUPPORTED" -ne 1 ]; then
+        sys_badge="${C_RED}${sys_badge} [$(msg "unsupported" "не поддерживается")]${C_RESET}"
+    fi
+    print_kv "$(msg "System:" "Система:")" "$sys_badge"
+
+    local inst_display
+    if [ -n "$PACMAN_INSTALLED_FULL" ] && [ "$HAS_LEGACY" -eq 1 ]; then
+        inst_display="${C_YELLOW}v${PACMAN_INSTALLED_VER} (+ legacy /usr/local)${C_RESET}"
+    elif [ -n "$PACMAN_INSTALLED_FULL" ]; then
+        inst_display="${C_GREEN}v${PACMAN_INSTALLED_VER}${C_RESET} $(msg "(pacman package)" "(пакет pacman)")"
+    elif [ "$HAS_LEGACY" -eq 1 ]; then
+        inst_display="${C_YELLOW}${INSTALLED_VER:+v${INSTALLED_VER} }$(msg "(legacy /usr/local)" "(установка /usr/local)")${C_RESET}"
+    else
+        inst_display="${C_DIM}$(msg "not installed" "не установлен")${C_RESET}"
+    fi
+    print_kv "$(msg "Installed version:" "Установленная версия:")" "$inst_display"
+
+    local latest_display
+    if [ -n "$LATEST_VER" ]; then
+        latest_display="${C_CYAN}v${LATEST_VER}${C_RESET}"
+    else
+        latest_display="${C_YELLOW}$(msg "unavailable (check option 4)" "недоступна (см. пункт 4)")${C_RESET}"
+    fi
+    print_kv "$(msg "Latest stable release:" "Последний релиз:")" "$latest_display"
+
+    local svc_display
+    if has_user_systemd; then
+        if user_systemctl is-active autocaps.service >/dev/null 2>&1; then
+            svc_display="${C_GREEN}$(msg "active (autocaps.service)" "активна (autocaps.service)")${C_RESET}"
+        elif user_systemctl is-enabled autocaps.service >/dev/null 2>&1; then
+            svc_display="${C_YELLOW}$(msg "enabled, stopped" "включена, остановлена")${C_RESET}"
+        else
+            svc_display="${C_DIM}$(msg "inactive" "не запущена")${C_RESET}"
+        fi
+    else
+        svc_display="${C_DIM}$(msg "no user systemd" "нет user systemd")${C_RESET}"
+    fi
+    print_kv "$(msg "Background service:" "Фоновая служба:")" "$svc_display"
+
+    printf '%s━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━%s\n' "$C_BLUE" "$C_RESET"
+    printf '  %s1.%s %s\n' "$C_BOLD" "$C_RESET" "$(msg "Install AutoCaps" "Установить AutoCaps")"
+    printf '  %s2.%s %s\n' "$C_BOLD" "$C_RESET" "$(msg "Update AutoCaps" "Обновить AutoCaps")"
+    printf '  %s3.%s %s\n' "$C_BOLD" "$C_RESET" "$(msg "Uninstall AutoCaps" "Удалить AutoCaps")"
+    printf '  %s4.%s %s\n' "$C_BOLD" "$C_RESET" "$(msg "Check for updates" "Проверить обновления")"
+    printf '  %s0.%s %s\n' "$C_BOLD" "$C_RESET" "$(msg "Exit" "Выход")"
+    printf '%s━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━%s\n' "$C_BLUE" "$C_RESET"
+}
+
+run_interactive_menu() {
+    setup_tty_input || die "$(msg \
+        "Interactive terminal (/dev/tty) unavailable. Use --install, --update, --uninstall, or --check." \
+        "Интерактивный терминал (/dev/tty) недоступен. Используйте флаги --install, --update, --uninstall или --check.")"
+
+    # Fetch release tag metadata only (does not download any package or request sudo).
+    fetch_latest_release_soft || true
+
+    while true; do
+        print_banner_and_menu
+        local choice=""
+        if ! tty_read_line choice "${C_BOLD}$(msg "Select action [0-4]: " "Выберите действие [0-4]: ")${C_RESET}"; then
+            printf '\n'
+            exit 0
+        fi
+        choice="$(printf '%s' "$choice" | tr -d '[:space:]')"
+        printf '\n'
+
+        case "$choice" in
+            1)
+                perform_install_or_update "install" || true
+                pause_enter
+                ;;
+            2)
+                perform_install_or_update "update" || true
+                pause_enter
+                ;;
+            3)
+                perform_uninstall || true
+                pause_enter
+                ;;
+            4)
+                perform_check_updates || true
+                pause_enter
+                ;;
+            0)
+                info "$(msg "Goodbye!" "Выход.")"
+                exit 0
+                ;;
+            *)
+                warn "$(msg "Invalid selection '${choice}'. Enter a number from 0 to 4." "Неверный выбор '${choice}'. Введите цифру от 0 до 4.")"
+                ;;
+        esac
+    done
+}
+
+main() {
+    require_cmd curl
+    require_cmd sha256sum
+    require_cmd grep
+    require_cmd sed
+    require_cmd awk
+    require_cmd mktemp
+
+    detect_platform_info
+
+    case "$ACTION_MODE" in
+        "")
+            run_interactive_menu
+            ;;
+        check)
+            ensure_supported_platform || exit 1
+            perform_check_updates || exit 1
+            ;;
+        install)
+            YES_MODE=1
+            perform_install_or_update "install" || exit 1
+            ;;
+        update)
+            YES_MODE=1
+            perform_install_or_update "update" || exit 1
+            ;;
+        uninstall)
+            YES_MODE=1
+            perform_uninstall || exit 1
+            ;;
+        *)
+            die "Internal error: unknown mode '$ACTION_MODE'"
+            ;;
+    esac
+}
+
+main

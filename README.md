@@ -73,12 +73,13 @@ Ready-to-use binaries from the [latest GitHub Release](https://github.com/setare
 
 #### Arch Linux (Wayland / Hyprland)
 
-**Option A — One-line install & update (recommended, no compilation)**:
+**Option A — Interactive installer & updater (recommended, no compilation)**:
 ```bash
 curl -fsSL https://raw.githubusercontent.com/setareee1/autocaps/main/install.sh | bash
 ```
-- Downloads the latest stable Arch Linux package from GitHub Releases, verifies its `SHA-256` checksum, and installs it via `pacman` without compiling from source.
-- Safe to re-run at any time to update (or run `autocaps update` once installed via CLI): preserves `~/.config/autocaps/config.toml` and exclusions, migrates cleanly from older `scripts/install.sh` (`/usr/local`) installs without conflicting binaries, and restarts `autocaps.service`.
+- Launches a bilingual (RU/EN) interactive console menu showing system info, installed version, and the latest stable GitHub Release (**Install**, **Update**, **Uninstall**, **Check updates**, **Exit**).
+- Never downloads packages or requests `sudo` until you confirm (`[Y/n]`), verifies `SHA-256` before installation, installs via `pacman` without compiling, preserves `~/.config/autocaps/config.toml`, cleanly migrates legacy `scripts/install.sh` (`/usr/local`) installs, and manages `autocaps.service`.
+- Supports non-interactive flags (`--install`, `--update`, `--uninstall`, `--purge`, `--check`, `--yes`, `--force`, `--lang <ru|en>`) and integrates with `autocaps update`.
 
 **Option B — Manual Arch package installation**:
 ```bash
@@ -194,12 +195,13 @@ hello world. how are you? ok!   →   Hello world. How are you? Ok!
 
 #### Arch Linux (Wayland / Hyprland)
 
-**Вариант А — установка и обновление одной командой (рекомендуется, без компиляции)**:
+**Вариант А — интерактивный консольный установщик и менеджер (рекомендуется, без компиляции)**:
 ```bash
 curl -fsSL https://raw.githubusercontent.com/setareee1/autocaps/main/install.sh | bash
 ```
-- Скачивает последний стабильный пакет Arch Linux из GitHub Releases, проверяет контрольную сумму `SHA-256` и устанавливает его через `pacman` без сборки из исходников.
-- Повторный запуск обновляет AutoCaps до актуальной версии (также доступна команда `autocaps update`): сохраняет `~/.config/autocaps/config.toml` и исключения, корректно мигрирует со старой установки через `scripts/install.sh` (`/usr/local`) без конфликтующих бинарников и перезапускает `autocaps.service`.
+- Открывает терминальное меню (RU/EN) с информацией о системе, текущей и последней версиях (**Установить**, **Обновить**, **Удалить**, **Проверить обновления**, **Выход**).
+- Не скачивает пакеты и не запрашивает `sudo` до вашего подтверждения (`[Y/n]`), проверяет `SHA-256`, устанавливает готовый пакет через `pacman` без компиляции, сохраняет `~/.config/autocaps/config.toml` и исключения, корректно мигрирует со старой установки `scripts/install.sh` (`/usr/local`) и управляет `autocaps.service`.
+- Поддерживает флаги автоматизации (`--install`, `--update`, `--uninstall`, `--purge`, `--check`, `--yes`, `--force`, `--lang <ru|en>`) и команду `autocaps update`.
 
 **Вариант Б — ручная установка пакета Arch Linux**:
 ```bash

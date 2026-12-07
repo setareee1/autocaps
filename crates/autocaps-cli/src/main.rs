@@ -249,6 +249,9 @@ mod platform {
 
         let mut cmd = Command::new("bash");
         cmd.arg(&script_path);
+        cmd.arg("--update");
+        cmd.arg("--yes");
+        cmd.arg(if ru { "--lang=ru" } else { "--lang=en" });
         if force {
             cmd.arg("--force");
         }
