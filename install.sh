@@ -10,23 +10,8 @@ ACTION_MODE="" # "", "install", "update", "uninstall", "check"
 FORCE_REINSTALL=0
 YES_MODE=0
 PURGE_CONFIG=0
-UI_LANG=""
-
-detect_default_lang() {
-    local cfg_file="${XDG_CONFIG_HOME:-$HOME/.config}/autocaps/config.toml"
-    local loc="${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}"
-    case "$loc" in
-        ru*|RU*)
-            UI_LANG="ru"
-            return 0
-            ;;
-    esac
-    if [ -r "$cfg_file" ] && grep -Eq '^[[:space:]]*language[[:space:]]*=[[:space:]]*"ru"' "$cfg_file" 2>/dev/null; then
-        UI_LANG="ru"
-        return 0
-    fi
-    UI_LANG="en"
-}
+UI_LANG="en"
+LANG_EXPLICIT=0
 
 usage() {
     if [ "${UI_LANG:-en}" = "ru" ]; then
@@ -96,17 +81,44 @@ parse_args() {
                 ;;
             --lang)
                 shift
-                [ $# -gt 0 ] || { echo "Missing value for --lang" >&2; exit 2; }
+                [ $# -gt 0 ] || {
+                    if [ "$UI_LANG" = "ru" ]; then
+                        echo "Отсутствует значение для --lang" >&2
+                    else
+                        echo "Missing value for --lang" >&2
+                    fi
+                    exit 2
+                }
                 case "$1" in
-                    ru|en) UI_LANG="$1" ;;
-                    *) echo "Unsupported language '$1' (expected 'ru' or 'en')" >&2; exit 2 ;;
+                    ru|en)
+                        UI_LANG="$1"
+                        LANG_EXPLICIT=1
+                        ;;
+                    *)
+                        if [ "$UI_LANG" = "ru" ]; then
+                            echo "Неподдерживаемый язык '$1' (ожидается 'ru' или 'en')" >&2
+                        else
+                            echo "Unsupported language '$1' (expected 'ru' or 'en')" >&2
+                        fi
+                        exit 2
+                        ;;
                 esac
                 ;;
             --lang=*)
                 local val="${1#--lang=}"
                 case "$val" in
-                    ru|en) UI_LANG="$val" ;;
-                    *) echo "Unsupported language '$val' (expected 'ru' or 'en')" >&2; exit 2 ;;
+                    ru|en)
+                        UI_LANG="$val"
+                        LANG_EXPLICIT=1
+                        ;;
+                    *)
+                        if [ "$UI_LANG" = "ru" ]; then
+                            echo "Неподдерживаемый язык '$val' (ожидается 'ru' или 'en')" >&2
+                        else
+                            echo "Unsupported language '$val' (expected 'ru' or 'en')" >&2
+                        fi
+                        exit 2
+                        ;;
                 esac
                 ;;
             --help|-h)
@@ -114,7 +126,11 @@ parse_args() {
                 exit 0
                 ;;
             *)
-                echo "Unknown option: $1" >&2
+                if [ "$UI_LANG" = "ru" ]; then
+                    echo "Неизвестная опция: $1" >&2
+                else
+                    echo "Unknown option: $1" >&2
+                fi
                 usage >&2
                 exit 2
                 ;;
@@ -127,7 +143,6 @@ parse_args() {
     fi
 }
 
-detect_default_lang
 parse_args "$@"
 
 # Enable ANSI colors on interactive terminals (stdout or /dev/tty) unless NO_COLOR is set.
@@ -891,7 +906,7 @@ EOF
 
     local inst_display
     if [ -n "$PACMAN_INSTALLED_FULL" ] && [ "$HAS_LEGACY" -eq 1 ]; then
-        inst_display="${C_YELLOW}v${PACMAN_INSTALLED_VER} (+ legacy /usr/local)${C_RESET}"
+        inst_display="${C_YELLOW}v${PACMAN_INSTALLED_VER} $(msg "(+ legacy /usr/local)" "(+ старая установка /usr/local)")${C_RESET}"
     elif [ -n "$PACMAN_INSTALLED_FULL" ]; then
         inst_display="${C_GREEN}v${PACMAN_INSTALLED_VER}${C_RESET} $(msg "(pacman package)" "(пакет pacman)")"
     elif [ "$HAS_LEGACY" -eq 1 ]; then
@@ -932,10 +947,58 @@ EOF
     printf '%s━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━%s\n' "$C_BLUE" "$C_RESET"
 }
 
+select_interactive_language() {
+    if [ "$LANG_EXPLICIT" -eq 1 ]; then
+        return 0
+    fi
+
+    printf '\n'
+    printf '%s' "$C_CYAN"
+    cat <<'EOF'
+    _         _         ____
+   / \  _   _| |_ ___  / ___|__ _ _ __  ___
+  / _ \| | | | __/ _ \| |   / _` | '_ \/ __|
+ / ___ \ |_| | || (_) | |__| (_| | |_) \__ \
+/_/   \_\__,_|\__\___/ \____\__,_| .__/|___/
+                                 |_|
+EOF
+    printf '%s' "$C_RESET"
+    printf '%s━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━%s\n' "$C_BLUE" "$C_RESET"
+    printf '  %sAutoCaps Installer / Установщик AutoCaps%s\n' "$C_BOLD" "$C_RESET"
+    printf '%s━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━%s\n' "$C_BLUE" "$C_RESET"
+    printf '  %s[1]%s English (default)\n' "$C_BOLD" "$C_RESET"
+    printf '  %s[2]%s Русский\n' "$C_BOLD" "$C_RESET"
+    printf '%s━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━%s\n' "$C_BLUE" "$C_RESET"
+
+    local lang_choice=""
+    while true; do
+        if ! tty_read_line lang_choice "${C_BOLD}Select language / Выберите язык [1]: ${C_RESET}"; then
+            printf '\n'
+            exit 0
+        fi
+        lang_choice="$(printf '%s' "$lang_choice" | tr -d '[:space:]')"
+        case "$lang_choice" in
+            ""|1)
+                UI_LANG="en"
+                return 0
+                ;;
+            2)
+                UI_LANG="ru"
+                return 0
+                ;;
+            *)
+                warn "Invalid selection '${lang_choice}'. Enter 1 or 2. / Неверный выбор '${lang_choice}'. Введите 1 или 2."
+                ;;
+        esac
+    done
+}
+
 run_interactive_menu() {
     setup_tty_input || die "$(msg \
         "Interactive terminal (/dev/tty) unavailable. Use --install, --update, --uninstall, or --check." \
         "Интерактивный терминал (/dev/tty) недоступен. Используйте флаги --install, --update, --uninstall или --check.")"
+
+    select_interactive_language
 
     # Fetch release tag metadata only (does not download any package or request sudo).
     fetch_latest_release_soft || true
@@ -1009,7 +1072,7 @@ main() {
             perform_uninstall || exit 1
             ;;
         *)
-            die "Internal error: unknown mode '$ACTION_MODE'"
+            die "$(msg "Internal error: unknown mode '$ACTION_MODE'" "Внутренняя ошибка: неизвестный режим '$ACTION_MODE'")"
             ;;
     esac
 }
