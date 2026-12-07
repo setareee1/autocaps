@@ -225,6 +225,7 @@ pub fn run_windows_daemon() -> anyhow::Result<()> {
                         let outcome = check_github_updates(
                             env!("CARGO_PKG_VERSION").to_string(),
                             boot_skipped.clone(),
+                            false,
                         )
                         .await;
                         let _ = out_tx_sched.send((false, outcome));
@@ -241,6 +242,7 @@ pub fn run_windows_daemon() -> anyhow::Result<()> {
                             let outcome = check_github_updates(
                                 env!("CARGO_PKG_VERSION").to_string(),
                                 latest_cfg.updates.skipped_version,
+                                false,
                             )
                             .await;
                             let _ = out_tx_sched.send((false, outcome));
@@ -260,6 +262,7 @@ pub fn run_windows_daemon() -> anyhow::Result<()> {
                         let outcome = check_github_updates(
                             env!("CARGO_PKG_VERSION").to_string(),
                             skipped_version,
+                            manual,
                         )
                         .await;
                         let _ = out_tx_trig.send((manual, outcome));

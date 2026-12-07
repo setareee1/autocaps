@@ -112,7 +112,7 @@ dependencies = [
 
 [[package]]
 name = "autocaps-cli"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "autocaps-core",
@@ -125,18 +125,19 @@ dependencies = [
 
 [[package]]
 name = "autocaps-core"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "dirs",
  "serde",
  "serde_json",
  "thiserror",
  "toml",
+ "windows",
 ]
 
 [[package]]
 name = "autocapsd"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "autocaps-core",

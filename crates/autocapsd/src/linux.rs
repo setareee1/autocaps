@@ -160,7 +160,7 @@ async fn run_daemon() -> anyhow::Result<()> {
         let skip = config.updates.skipped_version.clone();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(3)).await;
-            let outcome = check_github_updates(cur, skip).await;
+            let outcome = check_github_updates(cur, skip, false).await;
             let _ = tx_boot.send((false, outcome));
         });
     }
@@ -366,7 +366,7 @@ async fn run_daemon() -> anyhow::Result<()> {
                             let cur = env!("CARGO_PKG_VERSION").to_string();
                             let skip = config.updates.skipped_version.clone();
                             tokio::spawn(async move {
-                                let outcome = check_github_updates(cur, skip).await;
+                                let outcome = check_github_updates(cur, skip, true).await;
                                 let _ = tx_manual.send((true, outcome));
                             });
                             status_dirty = true;
@@ -508,7 +508,7 @@ async fn run_daemon() -> anyhow::Result<()> {
                             let cur = env!("CARGO_PKG_VERSION").to_string();
                             let skip = config.updates.skipped_version.clone();
                             tokio::spawn(async move {
-                                let outcome = check_github_updates(cur, skip).await;
+                                let outcome = check_github_updates(cur, skip, true).await;
                                 let _ = tx_manual.send((true, outcome));
                             });
                             status_dirty = true;
@@ -540,7 +540,7 @@ async fn run_daemon() -> anyhow::Result<()> {
                     let cur = env!("CARGO_PKG_VERSION").to_string();
                     let skip = config.updates.skipped_version.clone();
                     tokio::spawn(async move {
-                        let outcome = check_github_updates(cur, skip).await;
+                        let outcome = check_github_updates(cur, skip, false).await;
                         let _ = tx_sched.send((false, outcome));
                     });
                     status_dirty = true;

@@ -10,6 +10,7 @@ ACTION_MODE="" # "", "install", "update", "uninstall", "check"
 FORCE_REINSTALL=0
 YES_MODE=0
 PURGE_CONFIG=0
+GUI_MODE=0
 UI_LANG="en"
 LANG_EXPLICIT=0
 
@@ -77,6 +78,10 @@ parse_args() {
                 FORCE_REINSTALL=1
                 ;;
             --yes|-y)
+                YES_MODE=1
+                ;;
+            --gui)
+                GUI_MODE=1
                 YES_MODE=1
                 ;;
             --lang)
@@ -173,6 +178,12 @@ msg() {
         printf '%s' "$ru_msg"
     else
         printf '%s' "$en_msg"
+    fi
+}
+
+emit_progress() {
+    if [ "${GUI_MODE:-0}" -eq 1 ]; then
+        printf 'PROGRESS:%s:%s\n' "$1" "$2"
     fi
 }
 
@@ -498,6 +509,117 @@ setup_sudo() {
     return 0
 }
 
+create_graphical_askpass_helper() {
+    local out_path="${TMP_DIR}/autocaps-askpass.sh"
+    local title="AutoCaps"
+    local prompt
+    prompt="$(msg "Enter administrator password to update AutoCaps:" "Введите пароль администратора для обновления AutoCaps:")"
+
+    if command -v kdialog >/dev/null 2>&1; then
+        cat > "$out_path" <<EOF
+#!/usr/bin/env bash
+exec kdialog --title "${title}" --password "${prompt}"
+EOF
+        chmod 700 "$out_path"
+        printf '%s' "$out_path"
+        return 0
+    fi
+
+    if command -v zenity >/dev/null 2>&1; then
+        cat > "$out_path" <<EOF
+#!/usr/bin/env bash
+exec zenity --password --title="${title}" --text="${prompt}"
+EOF
+        chmod 700 "$out_path"
+        printf '%s' "$out_path"
+        return 0
+    fi
+
+    local gui_bin=""
+    if command -v autocaps-gui >/dev/null 2>&1; then
+        gui_bin="$(command -v autocaps-gui)"
+    elif [ -x /usr/bin/autocaps-gui ]; then
+        gui_bin="/usr/bin/autocaps-gui"
+    fi
+    if [ -n "$gui_bin" ]; then
+        cat > "$out_path" <<EOF
+#!/usr/bin/env bash
+exec "${gui_bin}" --askpass "${prompt}"
+EOF
+        chmod 700 "$out_path"
+        printf '%s' "$out_path"
+        return 0
+    fi
+    return 1
+}
+
+run_graphical_root_install() {
+    local pkg_path="$1"
+    shift
+    local legacy_files=("$@")
+    local uid_self
+    uid_self="$(id -u)"
+
+    # Build a single root script so the user only authenticates once via Polkit or SUDO_ASKPASS.
+    local priv_script="${TMP_DIR}/privileged-install.sh"
+    {
+        echo '#!/usr/bin/env bash'
+        echo 'set -euo pipefail'
+        echo 'pkg_path="$1"'
+        echo 'shift'
+        echo 'if [ $# -gt 0 ]; then'
+        echo '    rm -f -- "$@"'
+        echo '    if command -v gtk-update-icon-cache >/dev/null 2>&1 && [ -d /usr/local/share/icons/hicolor ]; then'
+        echo '        gtk-update-icon-cache -f -t /usr/local/share/icons/hicolor >/dev/null 2>&1 || true'
+        echo '    fi'
+        echo 'fi'
+        echo 'pacman -U --noconfirm "$pkg_path"'
+    } > "$priv_script"
+    chmod 755 "$priv_script"
+
+    if [ "$uid_self" -eq 0 ]; then
+        "$priv_script" "$pkg_path" "${legacy_files[@]}"
+        return $?
+    fi
+
+    if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+        sudo "$priv_script" "$pkg_path" "${legacy_files[@]}"
+        return $?
+    fi
+
+    local has_polkit_agent=0
+    if command -v pkexec >/dev/null 2>&1 && pgrep -u "$uid_self" -f 'polkit.*agent|hyprpolkitagent|polkit-kde|lxqt-policykit|mate-polkit' >/dev/null 2>&1; then
+        has_polkit_agent=1
+    fi
+
+    if [ "$has_polkit_agent" -eq 1 ]; then
+        pkexec "$priv_script" "$pkg_path" "${legacy_files[@]}"
+        return $?
+    fi
+
+    if command -v sudo >/dev/null 2>&1; then
+        if [ -n "${SUDO_ASKPASS:-}" ] && [ -x "${SUDO_ASKPASS}" ]; then
+            sudo -A "$priv_script" "$pkg_path" "${legacy_files[@]}"
+            return $?
+        fi
+        local askpass_helper=""
+        if askpass_helper="$(create_graphical_askpass_helper)"; then
+            SUDO_ASKPASS="$askpass_helper" sudo -A "$priv_script" "$pkg_path" "${legacy_files[@]}"
+            return $?
+        fi
+    fi
+
+    if command -v pkexec >/dev/null 2>&1; then
+        pkexec "$priv_script" "$pkg_path" "${legacy_files[@]}"
+        return $?
+    fi
+
+    err "$(msg \
+        "No graphical authentication prompt (Polkit agent / kdialog / zenity) available. Run 'autocaps update' in a terminal." \
+        "Не найден графический диалог авторизации (Polkit agent / kdialog / zenity). Выполните 'autocaps update' в терминале.")"
+    return 1
+}
+
 verify_checksum() {
     local sums_file="$1"
     local pkg_file="$2"
@@ -577,6 +699,7 @@ perform_install_or_update() {
     local mode="$1" # "install" or "update"
     ensure_supported_platform || return 1
 
+    emit_progress 10 "checking"
     detect_existing_installation
     step "$(msg "Querying latest stable release from GitHub..." "Получение информации о последнем стабильном релизе...")"
     fetch_latest_release_soft || { err "$RELEASE_FETCH_ERR"; return 1; }
@@ -654,14 +777,17 @@ perform_install_or_update() {
     local pkg_path="${TMP_DIR}/${PKG_FILENAME}"
     local sums_path="${TMP_DIR}/SHA256SUMS.txt"
 
+    emit_progress 20 "downloading"
     step "$(msg "Downloading ${PKG_FILENAME} and SHA256SUMS.txt..." "Скачивание ${PKG_FILENAME} и SHA256SUMS.txt...")"
     curl -fSL --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 180 \
         -A "AutoCaps-Installer" -o "$sums_path" "$CHECKSUM_URL" \
         || { err "$(msg "Failed to download SHA256SUMS.txt" "Не удалось скачать SHA256SUMS.txt")"; return 1; }
+    emit_progress 35 "downloading"
     curl -fSL --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 300 \
         -A "AutoCaps-Installer" -o "$pkg_path" "$PKG_URL" \
         || { err "$(msg "Failed to download ${PKG_FILENAME}" "Не удалось скачать ${PKG_FILENAME}")"; return 1; }
 
+    emit_progress 65 "verifying"
     step "$(msg "Verifying SHA256 checksum..." "Проверка контрольной суммы SHA256...")"
     verify_checksum "$sums_path" "$pkg_path" || return 1
 
@@ -691,30 +817,50 @@ perform_install_or_update() {
     fi
 
     if [ "$was_running" -eq 1 ] || [ "$HAS_LEGACY" -eq 1 ]; then
+        emit_progress 75 "stopping_service"
         step "$(msg "Stopping running AutoCaps processes..." "Остановка работающих процессов AutoCaps...")"
         if [ "$systemd_ok" -eq 1 ]; then
             user_systemctl stop autocaps.service >/dev/null 2>&1 || true
         fi
         pkill -u "$uid_self" -x autocapsd >/dev/null 2>&1 || true
-        pkill -u "$uid_self" -x autocaps-gui >/dev/null 2>&1 || true
+        if [ "$GUI_MODE" -eq 0 ]; then
+            pkill -u "$uid_self" -x autocaps-gui >/dev/null 2>&1 || true
+        fi
     fi
 
     clean_legacy_user_files "$systemd_ok"
 
-    step "$(msg "Authenticating for Arch package installation..." "Запрос прав для установки пакета через pacman...")"
-    setup_sudo || return 1
-
-    if [ "${#LEGACY_ROOT_FILES[@]}" -gt 0 ]; then
-        step "$(msg "Migrating from source installation (removing old /usr/local and /etc files)..." "Миграция со старой установки (удаление старых файлов в /usr/local и /etc)...")"
-        ${SUDO} rm -f -- "${LEGACY_ROOT_FILES[@]}"
-        if command -v gtk-update-icon-cache >/dev/null 2>&1 && [ -d /usr/local/share/icons/hicolor ]; then
-            ${SUDO} gtk-update-icon-cache -f -t /usr/local/share/icons/hicolor >/dev/null 2>&1 || true
+    emit_progress 80 "authenticating"
+    if [ "$GUI_MODE" -eq 1 ]; then
+        step "$(msg "Installing ${PKG_FILENAME} via graphical privilege prompt..." "Установка ${PKG_FILENAME} (графический запрос прав)...")"
+        if [ "${#LEGACY_ROOT_FILES[@]}" -gt 0 ]; then
+            run_graphical_root_install "$pkg_path" "${LEGACY_ROOT_FILES[@]}" || {
+                err "$(msg "Package installation failed or was cancelled." "Установка пакета не выполнена или отменена.")"
+                return 1
+            }
+        else
+            run_graphical_root_install "$pkg_path" || {
+                err "$(msg "Package installation failed or was cancelled." "Установка пакета не выполнена или отменена.")"
+                return 1
+            }
         fi
-        ok "$(msg "Legacy files cleaned cleanly (no conflicting binaries remain)." "Старые файлы удалены без конфликтующих бинарников.")"
-    fi
+    else
+        step "$(msg "Authenticating for Arch package installation..." "Запрос прав для установки пакета через pacman...")"
+        setup_sudo || return 1
 
-    step "$(msg "Installing ${PKG_FILENAME} via pacman..." "Установка ${PKG_FILENAME} через pacman...")"
-    ${SUDO} pacman -U --noconfirm "$pkg_path" || { err "$(msg "pacman installation failed." "Ошибка установки через pacman.")"; return 1; }
+        if [ "${#LEGACY_ROOT_FILES[@]}" -gt 0 ]; then
+            step "$(msg "Migrating from source installation (removing old /usr/local and /etc files)..." "Миграция со старой установки (удаление старых файлов в /usr/local и /etc)...")"
+            ${SUDO} rm -f -- "${LEGACY_ROOT_FILES[@]}"
+            if command -v gtk-update-icon-cache >/dev/null 2>&1 && [ -d /usr/local/share/icons/hicolor ]; then
+                ${SUDO} gtk-update-icon-cache -f -t /usr/local/share/icons/hicolor >/dev/null 2>&1 || true
+            fi
+            ok "$(msg "Legacy files cleaned cleanly (no conflicting binaries remain)." "Старые файлы удалены без конфликтующих бинарников.")"
+        fi
+
+        emit_progress 88 "installing"
+        step "$(msg "Installing ${PKG_FILENAME} via pacman..." "Установка ${PKG_FILENAME} через pacman...")"
+        ${SUDO} pacman -U --noconfirm "$pkg_path" || { err "$(msg "pacman installation failed." "Ошибка установки через pacman.")"; return 1; }
+    fi
     hash -r
 
     local active_bin
@@ -727,6 +873,7 @@ perform_install_or_update() {
     ok "$(msg "Installed" "Установлено"): $(/usr/bin/autocaps --version 2>/dev/null || echo "${PKG_NAME} ${LATEST_VER}") (/usr/bin/)"
 
     if [ "$systemd_ok" -eq 1 ]; then
+        emit_progress 95 "restarting_service"
         step "$(msg "Reloading and starting background service..." "Перезагрузка конфигурации и запуск фоновой службы...")"
         user_systemctl daemon-reload >/dev/null 2>&1 || true
         if [ -z "$PACMAN_INSTALLED_VER" ] && [ "$HAS_LEGACY" -eq 0 ]; then
@@ -748,6 +895,7 @@ perform_install_or_update() {
             "Пользовательская сессия systemd не активна; запустите вручную: systemctl --user enable --now autocaps.service")"
     fi
 
+    emit_progress 100 "done"
     printf '\n'
     ok "$(msg "AutoCaps v${LATEST_VER} is ready!" "AutoCaps v${LATEST_VER} готов к работе!")"
     info "$(msg "Check status:  autocaps status" "Статус службы: autocaps status")"

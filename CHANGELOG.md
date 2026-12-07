@@ -4,6 +4,23 @@ All notable changes to **AutoCaps** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.2] - 2026-12-07
+
+### Fixed
+- **Unified Update Engine & GitHub HTTP 403/429 Resilience**:
+  - Fixed update checking failures (`HTTP 403 rate limit exceeded`) caused by independent GitHub REST API calls across `autocaps-gui`, `autocapsd`, `autocaps-cli`, and `install.sh`.
+  - Consolidated release checking, evaluation, caching (`update_cache.json`), cooldown guards, API rate-limit backoff (15 min), and `/releases/latest` redirect fallback into `autocaps_core::update`, shared by `autocapsd`, `autocaps` CLI (`autocaps update --check [--json]`), and `autocaps-gui`.
+  - Added pure-Rust FIPS 180-4 SHA-256 checksum verification (`AutoCaps-Setup-x64.exe` vs `SHA256SUMS.txt`) before launching Windows installer updates.
+
+### Added
+- **In-App Update Download & Install (`autocaps-gui`)**:
+  - Updated the **Updates** tab to display **Installed version**, **Available version**, **Status**, and an asynchronous non-blocking progress bar (`QProgressBar`) matching System / Light / Dark themes and RU/EN UI.
+  - Added explicit confirmation dialog before downloading and installing updates via **"Download and install update"** / **«Скачать и установить обновление»**:
+    - **Linux**: invokes `install.sh --update --yes --gui` as the normal user and prompts graphically via Polkit (`pkexec`) or `SUDO_ASKPASS` (`kdialog` / `zenity` / `autocaps-gui --askpass`) strictly for `pacman -U`, preserving configuration/exclusions/autostart and cleanly restarting `autocaps.service` and `autocaps-gui`.
+    - **Windows**: downloads the official `AutoCaps-Setup-x64.exe` from GitHub Releases, verifies SHA-256 checksums, and launches the verified installer without running elevated.
+- **Interactive Console Installer (`install.sh`) & CLI `autocaps update`**:
+  - Added root [install.sh](install.sh) interactive TUI (`[1] English (default)`, `[2] Русский` language menu via `/dev/tty`, actions `1–4` / `0`) with SHA-256 verification, legacy `/usr/local` migration, and non-interactive automation flags (`--install`, `--update`, `--uninstall`, `--purge`, `--check`, `--gui`, `--yes`, `--force`, `--lang`).
+
 ## [0.2.1] - 2026-12-07
 
 ### Fixed
