@@ -15,7 +15,11 @@ pub use ipc::{
     WINDOWS_PIPE_NAME, WINDOWS_PIPE_SHORT,
 };
 pub use update::{
-    evaluate_releases_json, is_safe_release_url, sanitize_release_url, GitHubRelease, SemVer,
-    UpdateCheckResult, GITHUB_RELEASES_LATEST_API, GITHUB_RELEASES_LIST_API,
-    OFFICIAL_RELEASES_PAGE,
+    check_updates_unified, evaluate_redirect_url, evaluate_releases_json, is_safe_release_url,
+    now_unix_secs, parse_sha256_for_filename, sanitize_release_url, sha256_bytes, sha256_file,
+    verify_file_sha256, GitHubRelease, SemVer, UnifiedUpdateOutcome, UpdateCache,
+    UpdateCheckResult, GITHUB_RELEASES_LATEST_API, GITHUB_RELEASES_LATEST_PAGE,
+    GITHUB_RELEASES_LIST_API, OFFICIAL_RELEASES_PAGE,
 };
+#[cfg(windows)]
+pub use update::download_verified_windows_setup;

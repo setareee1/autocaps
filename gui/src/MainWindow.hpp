@@ -10,10 +10,10 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMainWindow>
+#include <QProcess>
+#include <QProgressBar>
 #include <QPushButton>
 #include <QTabWidget>
-
-class QNetworkAccessManager;
 
 namespace autocaps {
 
@@ -48,14 +48,20 @@ private:
     void updateStatusUi();
     void updateBindPreview();
     void updateUpdatesTabUi();
-    void checkUpdatesViaQtNetwork();
+    void checkUpdatesViaCli(bool force);
+    QString resolveAutocapsCliPath() const;
+    void applyProgressStage(int pct, const QString& stage);
 
     GuiConfig m_config;
     DaemonStatusDto m_status;
     DbusClient* m_dbus = nullptr;
-    QNetworkAccessManager* m_nam = nullptr;
+    QProcess* m_checkProc = nullptr;
+    QProcess* m_installProc = nullptr;
     bool m_updatingUi = false;
     bool m_guiCheckingUpdates = false;
+    bool m_installingUpdate = false;
+    int m_installProgressPct = 0;
+    QString m_installStageText;
 
     // Header & status card
     QLabel* m_titleLabel = nullptr;
@@ -133,10 +139,13 @@ private:
     QCheckBox* m_chkAutoUpdates = nullptr;
     QLabel* m_lblCurrentVerTitle = nullptr;
     QLabel* m_lblCurrentVerValue = nullptr;
+    QLabel* m_lblAvailableVerTitle = nullptr;
+    QLabel* m_lblAvailableVerValue = nullptr;
     QLabel* m_lblLastCheckTitle = nullptr;
     QLabel* m_lblLastCheckValue = nullptr;
     QLabel* m_lblUpdStatusTitle = nullptr;
     QLabel* m_lblUpdStatusValue = nullptr;
+    QProgressBar* m_updProgressBar = nullptr;
     QPushButton* m_btnCheckUpdates = nullptr;
     QPushButton* m_btnDownloadUpdate = nullptr;
     QPushButton* m_btnSkipUpdate = nullptr;

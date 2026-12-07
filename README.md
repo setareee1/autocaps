@@ -26,16 +26,16 @@
 hello world. how are you? ok!   →   Hello world. How are you? Ok!
 ```
 
-### Download (v0.2.1)
+### Download (v0.2.2)
 
 Ready-to-use binaries from the [latest GitHub Release](https://github.com/setareee1/autocaps/releases/latest) (no Rust or Qt6 installation required):
 
 | Platform | Artifact | Direct Download |
 |---|---|---|
-| **Windows 10 / 11 (x64)** | Installer (Inno Setup, no admin) | [AutoCaps-Setup-x64.exe](https://github.com/setareee1/autocaps/releases/download/v0.2.1/AutoCaps-Setup-x64.exe) |
-| **Windows 10 / 11 (x64)** | Portable ZIP (with Qt6 DLLs) | [AutoCaps-Portable-x64.zip](https://github.com/setareee1/autocaps/releases/download/v0.2.1/AutoCaps-Portable-x64.zip) |
-| **Arch Linux (x86_64)** | Pacman Package | [autocaps-0.2.1-1-x86_64.pkg.tar.zst](https://github.com/setareee1/autocaps/releases/download/v0.2.1/autocaps-0.2.1-1-x86_64.pkg.tar.zst) |
-| **Checksums** | SHA-256 Verification | [SHA256SUMS.txt](https://github.com/setareee1/autocaps/releases/download/v0.2.1/SHA256SUMS.txt) |
+| **Windows 10 / 11 (x64)** | Installer (Inno Setup, no admin) | [AutoCaps-Setup-x64.exe](https://github.com/setareee1/autocaps/releases/download/v0.2.2/AutoCaps-Setup-x64.exe) |
+| **Windows 10 / 11 (x64)** | Portable ZIP (with Qt6 DLLs) | [AutoCaps-Portable-x64.zip](https://github.com/setareee1/autocaps/releases/download/v0.2.2/AutoCaps-Portable-x64.zip) |
+| **Arch Linux (x86_64)** | Pacman Package | [autocaps-0.2.2-1-x86_64.pkg.tar.zst](https://github.com/setareee1/autocaps/releases/download/v0.2.2/autocaps-0.2.2-1-x86_64.pkg.tar.zst) |
+| **Checksums** | SHA-256 Verification | [SHA256SUMS.txt](https://github.com/setareee1/autocaps/releases/download/v0.2.2/SHA256SUMS.txt) |
 
 ### Features
 
@@ -54,7 +54,7 @@ Ready-to-use binaries from the [latest GitHub Release](https://github.com/setare
   - **Linux (Waybar)**: `StatusNotifierItem` (`ksni`) + `dbusmenu` + `org.freedesktop.Notifications` alerts.
   - **Windows 10/11**: native `Shell_NotifyIconW` icon, balloon notifications, and popup menu.
   - Distinct visual states: **Active** (green), **Excluded app / Paused** (amber), **Disabled / Released** (gray).
-  - **GitHub Releases Update Checker**: checks on startup & every 24h (SemVer, ignores prereleases), tray menu check/download/skip, and an option to disable automatic network checks completely.
+  - **Unified GitHub Releases Updater**: checks at startup & every 24h (SemVer, ignores prereleases) with automatic `/releases/latest` redirect fallback on API `HTTP 403`/`429`, result caching, rate-limit backoff, one-click confirmed **Download and install update** in Qt6 GUI with SHA-256 verification and progress bar, plus option to disable auto-checks.
 - **Native Qt6 Settings Window (`autocaps-gui`)**:
   - Compact modern UI with System / Light / Dark themes, instant Russian / English switching, and dedicated **Smart Input** and **Updates** tabs.
   - App exclusion manager with quick presets (Terminals, IDEs, Password Managers, Games) and wildcard `*` matching.
@@ -68,7 +68,7 @@ Ready-to-use binaries from the [latest GitHub Release](https://github.com/setare
 
 #### Windows 10 / 11 (x64)
 
-1. Download [AutoCaps-Setup-x64.exe](https://github.com/setareee1/autocaps/releases/download/v0.2.1/AutoCaps-Setup-x64.exe) (or extract [AutoCaps-Portable-x64.zip](https://github.com/setareee1/autocaps/releases/download/v0.2.1/AutoCaps-Portable-x64.zip)).
+1. Download [AutoCaps-Setup-x64.exe](https://github.com/setareee1/autocaps/releases/download/v0.2.2/AutoCaps-Setup-x64.exe) (or extract [AutoCaps-Portable-x64.zip](https://github.com/setareee1/autocaps/releases/download/v0.2.2/AutoCaps-Portable-x64.zip)).
 2. Run the installer — installs into `%LOCALAPPDATA%\Programs\AutoCaps` without Administrator rights, with optional Windows sign-in autostart and clean uninstallation.
 
 #### Arch Linux (Wayland / Hyprland)
@@ -79,11 +79,11 @@ curl -fsSL https://raw.githubusercontent.com/setareee1/autocaps/main/install.sh 
 ```
 - Launches an interactive console menu starting with a language selector (`[1] English (default)`, `[2] Русский`; Enter chooses English), then displays system info, installed version, and the latest stable GitHub Release (**Install**, **Update**, **Uninstall**, **Check updates**, **Exit**).
 - Never downloads packages or requests `sudo` until you confirm (`[Y/n]`), verifies `SHA-256` before installation, installs via `pacman` without compiling, preserves `~/.config/autocaps/config.toml`, cleanly migrates legacy `scripts/install.sh` (`/usr/local`) installs, and manages `autocaps.service`.
-- Supports non-interactive flags (English by default unless `--lang=ru` is passed: `--install`, `--update`, `--uninstall`, `--purge`, `--check`, `--yes`, `--force`, `--lang=ru`, `--lang=en`) and integrates with `autocaps update`.
+- Supports non-interactive flags (English by default unless `--lang=ru` is passed: `--install`, `--update`, `--uninstall`, `--purge`, `--check`, `--gui`, `--yes`, `--force`, `--lang=ru`, `--lang=en`) and integrates with `autocaps update`.
 
 **Option B — Manual Arch package installation**:
 ```bash
-sudo pacman -U autocaps-0.2.1-1-x86_64.pkg.tar.zst
+sudo pacman -U autocaps-0.2.2-1-x86_64.pkg.tar.zst
 systemctl --user enable --now autocaps.service
 ```
 
@@ -148,16 +148,16 @@ Configuration paths:
 hello world. how are you? ok!   →   Hello world. How are you? Ok!
 ```
 
-### Скачать (v0.2.1)
+### Скачать (v0.2.2)
 
 Готовые сборки на странице [последнего релиза GitHub](https://github.com/setareee1/autocaps/releases/latest) (устанавливать Rust и Qt6 не требуется):
 
 | Платформа | Артефакт | Прямая ссылка |
 |---|---|---|
-| **Windows 10 / 11 (x64)** | Установщик Inno Setup (без прав администратора) | [AutoCaps-Setup-x64.exe](https://github.com/setareee1/autocaps/releases/download/v0.2.1/AutoCaps-Setup-x64.exe) |
-| **Windows 10 / 11 (x64)** | Портативный архив (с Qt6 DLL) | [AutoCaps-Portable-x64.zip](https://github.com/setareee1/autocaps/releases/download/v0.2.1/AutoCaps-Portable-x64.zip) |
-| **Arch Linux (x86_64)** | Пакет Pacman | [autocaps-0.2.1-1-x86_64.pkg.tar.zst](https://github.com/setareee1/autocaps/releases/download/v0.2.1/autocaps-0.2.1-1-x86_64.pkg.tar.zst) |
-| **Контрольные суммы** | Проверка SHA-256 | [SHA256SUMS.txt](https://github.com/setareee1/autocaps/releases/download/v0.2.1/SHA256SUMS.txt) |
+| **Windows 10 / 11 (x64)** | Установщик Inno Setup (без прав администратора) | [AutoCaps-Setup-x64.exe](https://github.com/setareee1/autocaps/releases/download/v0.2.2/AutoCaps-Setup-x64.exe) |
+| **Windows 10 / 11 (x64)** | Портативный архив (с Qt6 DLL) | [AutoCaps-Portable-x64.zip](https://github.com/setareee1/autocaps/releases/download/v0.2.2/AutoCaps-Portable-x64.zip) |
+| **Arch Linux (x86_64)** | Пакет Pacman | [autocaps-0.2.2-1-x86_64.pkg.tar.zst](https://github.com/setareee1/autocaps/releases/download/v0.2.2/autocaps-0.2.2-1-x86_64.pkg.tar.zst) |
+| **Контрольные суммы** | Проверка SHA-256 | [SHA256SUMS.txt](https://github.com/setareee1/autocaps/releases/download/v0.2.2/SHA256SUMS.txt) |
 
 ### Возможности
 
@@ -176,7 +176,7 @@ hello world. how are you? ok!   →   Hello world. How are you? Ok!
   - **Linux (Waybar)**: `StatusNotifierItem` (`ksni`) + `dbusmenu` + уведомления `org.freedesktop.Notifications`.
   - **Windows 10/11**: нативный `Shell_NotifyIconW`, системные уведомления и контекстное меню.
   - Визуальные состояния: **Активен** (зелёная иконка), **Исключение / Пауза** (жёлтая), **Выключен / Перехват снят** (серая).
-  - **Проверка обновлений (GitHub Releases)**: при запуске и каждые 24 часа по SemVer (без пререлизов), проверка вручную из трея/настроек, пропуск версии и полное отключение автопроверки.
+  - **Единый механизм обновлений (GitHub Releases)**: проверка при запуске и раз в 24 часа (SemVer, без пререлизов) с автоматическим fallback через `/releases/latest` при `HTTP 403`/`429`, кэшированием и защитой от частых запросов, кнопкой **«Скачать и установить обновление»** в Qt6 GUI с подтверждением, проверкой SHA-256 и прогресс-баром, а также возможностью полностью отключить автопроверку.
 - **Окно настроек на Qt6 (`autocaps-gui`)**:
   - Компактный современный интерфейс со светлой, тёмной и системной темами, переключением языка RU/EN без перезапуска и вкладками **Умный ввод** и **Обновления**.
   - Управление исключениями с быстрыми пресетами (терминалы, IDE, менеджеры паролей, игры) и маской `*`.
@@ -190,7 +190,7 @@ hello world. how are you? ok!   →   Hello world. How are you? Ok!
 
 #### Windows 10 / 11 (x64)
 
-1. Скачайте [AutoCaps-Setup-x64.exe](https://github.com/setareee1/autocaps/releases/download/v0.2.1/AutoCaps-Setup-x64.exe) (или распакуйте [AutoCaps-Portable-x64.zip](https://github.com/setareee1/autocaps/releases/download/v0.2.1/AutoCaps-Portable-x64.zip)).
+1. Скачайте [AutoCaps-Setup-x64.exe](https://github.com/setareee1/autocaps/releases/download/v0.2.2/AutoCaps-Setup-x64.exe) (или распакуйте [AutoCaps-Portable-x64.zip](https://github.com/setareee1/autocaps/releases/download/v0.2.2/AutoCaps-Portable-x64.zip)).
 2. Запустите установщик — установка выполняется в `%LOCALAPPDATA%\Programs\AutoCaps` без прав администратора, с опциональным автозапуском и деинсталлятором.
 
 #### Arch Linux (Wayland / Hyprland)
@@ -201,11 +201,11 @@ curl -fsSL https://raw.githubusercontent.com/setareee1/autocaps/main/install.sh 
 ```
 - При запуске без аргументов сначала предлагает выбрать язык (`[1] English (default)`, `[2] Русский`; `Enter` выбирает английский), затем открывает меню с информацией о системе, текущей и последней версиях (**Установить**, **Обновить**, **Удалить**, **Проверить обновления**, **Выход**).
 - Не скачивает пакеты и не запрашивает `sudo` до вашего подтверждения (`[Y/n]`), проверяет `SHA-256`, устанавливает готовый пакет через `pacman` без компиляции, сохраняет `~/.config/autocaps/config.toml` и исключения, корректно мигрирует со старой установки `scripts/install.sh` (`/usr/local`) и управляет `autocaps.service`.
-- Поддерживает неинтерактивные флаги автоматизации (по умолчанию на английском, с `--lang=ru`/`--lang=en` меню выбора языка пропускается: `--install`, `--update`, `--uninstall`, `--purge`, `--check`, `--yes`, `--force`) и команду `autocaps update`.
+- Поддерживает неинтерактивные флаги автоматизации (по умолчанию на английском, с `--lang=ru`/`--lang=en` меню выбора языка пропускается: `--install`, `--update`, `--uninstall`, `--purge`, `--check`, `--gui`, `--yes`, `--force`) и команду `autocaps update`.
 
 **Вариант Б — ручная установка пакета Arch Linux**:
 ```bash
-sudo pacman -U autocaps-0.2.1-1-x86_64.pkg.tar.zst
+sudo pacman -U autocaps-0.2.2-1-x86_64.pkg.tar.zst
 systemctl --user enable --now autocaps.service
 ```
 

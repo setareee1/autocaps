@@ -6,64 +6,25 @@
 #include <QClipboard>
 #include <QCoreApplication>
 #include <QDateTime>
-#include <QDesktopServices>
+#include <QDir>
+#include <QFileInfo>
 #include <QFormLayout>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QIcon>
-#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QNetworkAccessManager>
-#include <QNetworkReply>
-#include <QNetworkRequest>
+#include <QMessageBox>
 #include <QSignalBlocker>
+#include <QStandardPaths>
 #include <QTimer>
-#include <QUrl>
 #include <QVBoxLayout>
-#include <QVersionNumber>
 
 namespace autocaps {
-
-namespace {
-
-constexpr const char* kOfficialReleasesPage = "https://github.com/setareee1/autocaps/releases";
-constexpr const char* kGithubReleasesApi = "https://api.github.com/repos/setareee1/autocaps/releases?per_page=10";
-
-QString sanitizeReleaseUrl(const QString& raw) {
-    const QString trimmed = raw.trimmed();
-    if (trimmed == kOfficialReleasesPage
-        || trimmed.startsWith("https://github.com/setareee1/autocaps/releases/")) {
-        return trimmed;
-    }
-    return QString::fromLatin1(kOfficialReleasesPage);
-}
-
-QString normalizeSemverCore(const QString& raw, bool* isPrerelease = nullptr) {
-    QString s = raw.trimmed();
-    if (s.startsWith('v', Qt::CaseInsensitive)) {
-        s = s.mid(1);
-    }
-    const int plusIdx = s.indexOf('+');
-    if (plusIdx >= 0) {
-        s = s.left(plusIdx);
-    }
-    const int dashIdx = s.indexOf('-');
-    if (dashIdx >= 0) {
-        if (isPrerelease) *isPrerelease = true;
-        s = s.left(dashIdx);
-    } else if (isPrerelease) {
-        *isPrerelease = false;
-    }
-    return s.trimmed();
-}
-
-}  // namespace
 
 MainWindow::MainWindow(QWidget* parent)
     : QMainWindow(parent), m_config(ConfigManager::loadOrCreateDefault()) {
     m_dbus = new DbusClient(this);
-    m_nam = new QNetworkAccessManager(this);
     connect(m_dbus, &DbusClient::statusUpdated, this, &MainWindow::onStatusUpdated);
 
     setupUi();
@@ -72,6 +33,9 @@ MainWindow::MainWindow(QWidget* parent)
     retranslateUi();
 
     m_status = m_dbus->fetchStatus();
+    if (!m_status.running && !m_config.last_known_version.isEmpty()) {
+        m_status.latest_version = m_config.last_known_version;
+    }
     updateStatusUi();
 
     setMinimumSize(600, 560);
@@ -412,15 +376,26 @@ void MainWindow::setupUi() {
     m_lblCurrentVerTitle = new QLabel(this);
     m_lblCurrentVerValue = new QLabel(this);
     m_lblCurrentVerValue->setStyleSheet("font-weight: 600;");
+    m_lblAvailableVerTitle = new QLabel(this);
+    m_lblAvailableVerValue = new QLabel(this);
+    m_lblAvailableVerValue->setStyleSheet("font-weight: 600;");
     m_lblLastCheckTitle = new QLabel(this);
     m_lblLastCheckValue = new QLabel(this);
     m_lblUpdStatusTitle = new QLabel(this);
     m_lblUpdStatusValue = new QLabel(this);
     m_lblUpdStatusValue->setWordWrap(true);
     updForm->addRow(m_lblCurrentVerTitle, m_lblCurrentVerValue);
+    updForm->addRow(m_lblAvailableVerTitle, m_lblAvailableVerValue);
     updForm->addRow(m_lblLastCheckTitle, m_lblLastCheckValue);
     updForm->addRow(m_lblUpdStatusTitle, m_lblUpdStatusValue);
     updBox->addLayout(updForm);
+
+    m_updProgressBar = new QProgressBar(this);
+    m_updProgressBar->setRange(0, 100);
+    m_updProgressBar->setValue(0);
+    m_updProgressBar->setTextVisible(true);
+    m_updProgressBar->setVisible(false);
+    updBox->addWidget(m_updProgressBar);
 
     auto* updBtns = new QHBoxLayout();
     m_btnCheckUpdates = new QPushButton(this);
@@ -541,6 +516,7 @@ void MainWindow::retranslateUi() {
     m_chkAutoUpdates->setText(trText(l, "opt_auto_update"));
     m_lblCurrentVerTitle->setText(trText(l, "lbl_current_version"));
     m_lblCurrentVerValue->setText(QString("v%1").arg(QCoreApplication::applicationVersion()));
+    m_lblAvailableVerTitle->setText(trText(l, "lbl_available_version"));
     m_lblLastCheckTitle->setText(trText(l, "lbl_last_check"));
     m_lblUpdStatusTitle->setText(trText(l, "lbl_update_status"));
     m_btnCheckUpdates->setText(trText(l, "btn_check_updates"));
@@ -892,64 +868,255 @@ void MainWindow::updateUpdatesTabUi() {
         m_lblLastCheckValue->setText(dt.toString("yyyy-MM-dd HH:mm"));
     }
 
-    const bool checking = m_guiCheckingUpdates || (m_status.running && m_status.update_check_status == "checking");
-    m_btnCheckUpdates->setEnabled(!checking);
-
-    const QString effectiveStatus = m_guiCheckingUpdates
-        ? QStringLiteral("checking")
-        : (!m_status.update_check_status.isEmpty()
-               ? m_status.update_check_status
-               : (m_config.update_auto_check ? QStringLiteral("") : QStringLiteral("disabled")));
-
-    if (effectiveStatus == "checking") {
-        m_lblUpdStatusValue->setText(trText(l, "upd_status_checking"));
-        m_lblUpdStatusValue->setStyleSheet("");
-    } else if (effectiveStatus == "update_available" && !m_status.latest_version.isEmpty()) {
-        m_lblUpdStatusValue->setText(trText(l, "upd_status_available").arg(m_status.latest_version));
-        m_lblUpdStatusValue->setStyleSheet("color: #16a34a; font-weight: 600;");
-    } else if (effectiveStatus == "skipped" && !m_status.latest_version.isEmpty()) {
-        m_lblUpdStatusValue->setText(trText(l, "upd_status_skipped").arg(m_status.latest_version));
-        m_lblUpdStatusValue->setStyleSheet("");
-    } else if (effectiveStatus == "up_to_date") {
-        m_lblUpdStatusValue->setText(trText(l, "upd_status_up_to_date"));
-        m_lblUpdStatusValue->setStyleSheet("");
-    } else if (effectiveStatus == "disabled") {
-        m_lblUpdStatusValue->setText(trText(l, "upd_status_disabled"));
-        m_lblUpdStatusValue->setStyleSheet("");
-    } else if (effectiveStatus == "error") {
-        m_lblUpdStatusValue->setText(trText(l, "upd_status_error").arg(m_status.update_check_error));
-        m_lblUpdStatusValue->setStyleSheet("color: #ef4444;");
+    const QString knownAvail = !m_status.latest_version.isEmpty()
+        ? m_status.latest_version
+        : m_config.last_known_version;
+    if (knownAvail.isEmpty()) {
+        m_lblAvailableVerValue->setText(trText(l, "available_version_none"));
+        m_lblAvailableVerValue->setStyleSheet("");
+    } else if (m_status.update_available) {
+        m_lblAvailableVerValue->setText(QString("v%1").arg(knownAvail));
+        m_lblAvailableVerValue->setStyleSheet("color: #16a34a; font-weight: 600;");
     } else {
-        m_lblUpdStatusValue->setText(trText(l, "upd_status_unknown"));
-        m_lblUpdStatusValue->setStyleSheet("");
+        m_lblAvailableVerValue->setText(trText(l, "available_version_up_to_date").arg(knownAvail));
+        m_lblAvailableVerValue->setStyleSheet("font-weight: 600;");
     }
 
-    const bool hasAvailable = m_status.update_available && !m_status.latest_version.isEmpty();
+    const bool checking = m_guiCheckingUpdates
+        || (m_status.running && m_status.update_check_status == "checking");
+    const bool busy = checking || m_installingUpdate;
+    m_btnCheckUpdates->setEnabled(!busy);
+
+    if (m_installingUpdate) {
+        m_updProgressBar->setVisible(true);
+        if (m_installProgressPct > 0) {
+            m_updProgressBar->setRange(0, 100);
+            m_updProgressBar->setValue(m_installProgressPct);
+        } else {
+            m_updProgressBar->setRange(0, 0);
+        }
+        m_lblUpdStatusValue->setText(
+            m_installStageText.isEmpty() ? trText(l, "upd_stage_preparing") : m_installStageText);
+        m_lblUpdStatusValue->setStyleSheet("font-weight: 600;");
+    } else if (checking) {
+        m_updProgressBar->setVisible(true);
+        m_updProgressBar->setRange(0, 0);
+        m_lblUpdStatusValue->setText(trText(l, "upd_status_checking"));
+        m_lblUpdStatusValue->setStyleSheet("");
+    } else {
+        m_updProgressBar->setVisible(false);
+        const QString effectiveStatus = !m_status.update_check_status.isEmpty()
+            ? m_status.update_check_status
+            : (m_config.update_auto_check ? QStringLiteral("") : QStringLiteral("disabled"));
+
+        if (effectiveStatus == "update_available" && !knownAvail.isEmpty()) {
+            m_lblUpdStatusValue->setText(trText(l, "upd_status_available").arg(knownAvail));
+            m_lblUpdStatusValue->setStyleSheet("color: #16a34a; font-weight: 600;");
+        } else if (effectiveStatus == "skipped" && !knownAvail.isEmpty()) {
+            m_lblUpdStatusValue->setText(trText(l, "upd_status_skipped").arg(knownAvail));
+            m_lblUpdStatusValue->setStyleSheet("");
+        } else if (effectiveStatus == "up_to_date") {
+            m_lblUpdStatusValue->setText(trText(l, "upd_status_up_to_date"));
+            m_lblUpdStatusValue->setStyleSheet("");
+        } else if (effectiveStatus == "disabled") {
+            m_lblUpdStatusValue->setText(trText(l, "upd_status_disabled"));
+            m_lblUpdStatusValue->setStyleSheet("");
+        } else if (effectiveStatus == "error") {
+            m_lblUpdStatusValue->setText(trText(l, "upd_status_error").arg(m_status.update_check_error));
+            m_lblUpdStatusValue->setStyleSheet("color: #ef4444;");
+        } else {
+            m_lblUpdStatusValue->setText(trText(l, "upd_status_unknown"));
+            m_lblUpdStatusValue->setStyleSheet("");
+        }
+    }
+
+    const bool hasAvailable = m_status.update_available && !knownAvail.isEmpty();
     m_btnDownloadUpdate->setVisible(hasAvailable);
+    m_btnDownloadUpdate->setEnabled(hasAvailable && !busy);
     m_btnSkipUpdate->setVisible(hasAvailable && !m_status.update_skipped);
+    m_btnSkipUpdate->setEnabled(!busy);
 
     const QString skipped = !m_status.skipped_version.isEmpty()
         ? m_status.skipped_version
         : m_config.skipped_version;
     m_btnClearSkip->setVisible(!skipped.isEmpty());
+    m_btnClearSkip->setEnabled(!busy);
     if (!skipped.isEmpty()) {
         m_btnClearSkip->setText(trText(l, "btn_clear_skip").arg(skipped));
     }
 }
 
-void MainWindow::onCheckUpdatesClicked() {
-    if (m_status.running) {
-        m_dbus->checkUpdates();
-        m_status.update_check_status = QStringLiteral("checking");
-        updateUpdatesTabUi();
-    } else {
-        checkUpdatesViaQtNetwork();
+QString MainWindow::resolveAutocapsCliPath() const {
+    const QString siblingName =
+#ifdef Q_OS_WIN
+        QStringLiteral("autocaps.exe");
+#else
+        QStringLiteral("autocaps");
+#endif
+    const QString sibling = QCoreApplication::applicationDirPath() + "/" + siblingName;
+    if (QFileInfo::exists(sibling) && QFileInfo(sibling).isExecutable()) {
+        return sibling;
     }
+#ifndef Q_OS_WIN
+    if (QFileInfo::exists("/usr/bin/autocaps") && QFileInfo("/usr/bin/autocaps").isExecutable()) {
+        return QStringLiteral("/usr/bin/autocaps");
+    }
+#endif
+    return QStandardPaths::findExecutable(siblingName);
+}
+
+void MainWindow::applyProgressStage(int pct, const QString& stage) {
+    const QString& l = m_config.language;
+    m_installProgressPct = pct;
+    if (stage == "checking") {
+        m_installStageText = trText(l, "upd_stage_checking");
+    } else if (stage == "downloading") {
+        m_installStageText = trText(l, "upd_stage_downloading").arg(pct);
+    } else if (stage == "verifying") {
+        m_installStageText = trText(l, "upd_stage_verifying");
+    } else if (stage == "stopping_service") {
+        m_installStageText = trText(l, "upd_stage_stopping_service");
+    } else if (stage == "authenticating") {
+        m_installStageText = trText(l, "upd_stage_authenticating");
+    } else if (stage == "installing" || stage == "migrating") {
+        m_installStageText = trText(l, "upd_stage_installing");
+    } else if (stage == "restarting_service") {
+        m_installStageText = trText(l, "upd_stage_restarting_service");
+    } else if (stage == "launching_setup") {
+        m_installStageText = trText(l, "upd_stage_launching_setup");
+    } else if (stage == "done") {
+        m_installStageText = trText(l, "upd_stage_done");
+    } else {
+        m_installStageText = trText(l, "upd_stage_preparing");
+    }
+    updateUpdatesTabUi();
+}
+
+void MainWindow::onCheckUpdatesClicked() {
+    if (m_guiCheckingUpdates || m_installingUpdate) return;
+    checkUpdatesViaCli(true);
 }
 
 void MainWindow::onDownloadUpdateClicked() {
-    const QString target = sanitizeReleaseUrl(m_status.update_release_url);
-    QDesktopServices::openUrl(QUrl(target));
+    if (m_installingUpdate || m_guiCheckingUpdates) return;
+    const QString targetVer = !m_status.latest_version.isEmpty()
+        ? m_status.latest_version
+        : m_config.last_known_version;
+    if (!m_status.update_available || targetVer.isEmpty()) return;
+
+    const QString& l = m_config.language;
+    const QString confirmMsg =
+#ifdef Q_OS_WIN
+        trText(l, "upd_confirm_windows").arg(targetVer);
+#else
+        trText(l, "upd_confirm_linux").arg(targetVer);
+#endif
+    const auto reply = QMessageBox::question(
+        this,
+        trText(l, "upd_confirm_title"),
+        confirmMsg,
+        QMessageBox::Yes | QMessageBox::No,
+        QMessageBox::Yes);
+    if (reply != QMessageBox::Yes) {
+        return;
+    }
+
+    const QString cliBin = resolveAutocapsCliPath();
+    if (cliBin.isEmpty()) {
+        m_status.update_check_status = QStringLiteral("error");
+        m_status.update_check_error = QStringLiteral("autocaps CLI not found");
+        updateUpdatesTabUi();
+        return;
+    }
+
+    if (m_installProc) {
+        m_installProc->deleteLater();
+        m_installProc = nullptr;
+    }
+
+    m_installingUpdate = true;
+    m_installProgressPct = 5;
+    m_installStageText = trText(l, "upd_stage_preparing");
+    updateUpdatesTabUi();
+
+    m_installProc = new QProcess(this);
+    auto* stdoutBuf = new QByteArray();
+    auto* lastErrLine = new QString();
+
+    connect(m_installProc, &QProcess::readyReadStandardOutput, this, [this, stdoutBuf]() {
+        if (!m_installProc) return;
+        stdoutBuf->append(m_installProc->readAllStandardOutput());
+        int nl = -1;
+        while ((nl = stdoutBuf->indexOf('\n')) >= 0) {
+            const QString line = QString::fromUtf8(stdoutBuf->left(nl)).trimmed();
+            stdoutBuf->remove(0, nl + 1);
+            if (line.startsWith("PROGRESS:")) {
+                const QStringList parts = line.split(':');
+                if (parts.size() >= 3) {
+                    bool ok = false;
+                    const int pct = parts[1].toInt(&ok);
+                    if (ok) {
+                        applyProgressStage(pct, parts[2]);
+                    }
+                }
+            }
+        }
+    });
+
+    connect(m_installProc, &QProcess::readyReadStandardError, this, [this, lastErrLine]() {
+        if (!m_installProc) return;
+        const QString errOut = QString::fromUtf8(m_installProc->readAllStandardError());
+        const QStringList lines = errOut.split('\n', Qt::SkipEmptyParts);
+        if (!lines.isEmpty()) {
+            *lastErrLine = lines.last().trimmed();
+        }
+    });
+
+    connect(m_installProc, &QProcess::finished, this,
+            [this, stdoutBuf, lastErrLine](int exitCode, QProcess::ExitStatus exitStatus) {
+                const QString errMsg = *lastErrLine;
+                delete stdoutBuf;
+                delete lastErrLine;
+                if (m_installProc) {
+                    m_installProc->deleteLater();
+                    m_installProc = nullptr;
+                }
+
+                if (exitStatus == QProcess::NormalExit && exitCode == 0) {
+                    m_installingUpdate = false;
+                    m_installProgressPct = 100;
+#ifndef Q_OS_WIN
+                    m_installStageText = trText(m_config.language, "upd_stage_done");
+                    m_status.update_check_status = QStringLiteral("up_to_date");
+                    m_status.update_available = false;
+                    updateUpdatesTabUi();
+
+                    const QString relaunchBin = QFileInfo::exists("/usr/bin/autocaps-gui")
+                        ? QStringLiteral("/usr/bin/autocaps-gui")
+                        : QCoreApplication::applicationFilePath();
+                    QTimer::singleShot(350, qApp, [relaunchBin]() {
+                        QProcess::startDetached(relaunchBin, {});
+                        qApp->quit();
+                    });
+#else
+                    m_installStageText = trText(m_config.language, "upd_stage_launching_setup");
+                    updateUpdatesTabUi();
+#endif
+                } else {
+                    m_installingUpdate = false;
+                    m_installProgressPct = 0;
+                    m_installStageText.clear();
+                    m_status.update_check_status = QStringLiteral("error");
+                    m_status.update_check_error = errMsg.isEmpty()
+                        ? QString("Update failed (exit code %1)").arg(exitCode)
+                        : errMsg;
+                    updateUpdatesTabUi();
+                }
+            });
+
+    m_installProc->start(
+        cliBin,
+        {"update", "--gui", "--yes", "--lang", l == "ru" ? QStringLiteral("ru") : QStringLiteral("en")});
 }
 
 void MainWindow::onSkipUpdateClicked() {
@@ -981,89 +1148,90 @@ void MainWindow::onClearSkippedClicked() {
     }
 }
 
-void MainWindow::checkUpdatesViaQtNetwork() {
-    if (m_guiCheckingUpdates || !m_nam) return;
+void MainWindow::checkUpdatesViaCli(bool force) {
+    if (m_guiCheckingUpdates || m_installingUpdate) return;
+    const QString cliBin = resolveAutocapsCliPath();
+    if (cliBin.isEmpty()) {
+        if (m_status.running) {
+            m_dbus->checkUpdates();
+            m_status.update_check_status = QStringLiteral("checking");
+            updateUpdatesTabUi();
+        } else {
+            m_status.update_check_status = QStringLiteral("error");
+            m_status.update_check_error = QStringLiteral("autocaps CLI not found");
+            updateUpdatesTabUi();
+        }
+        return;
+    }
+
+    if (m_checkProc) {
+        m_checkProc->deleteLater();
+        m_checkProc = nullptr;
+    }
+
     m_guiCheckingUpdates = true;
+    m_status.update_check_status = QStringLiteral("checking");
+    m_status.update_check_error.clear();
     updateUpdatesTabUi();
 
-    QNetworkRequest req{QUrl(QString::fromLatin1(kGithubReleasesApi))};
-    req.setRawHeader("Accept", "application/vnd.github+json");
-    req.setHeader(QNetworkRequest::UserAgentHeader,
-                  QString("AutoCaps/%1").arg(QCoreApplication::applicationVersion()));
-    req.setTransferTimeout(15000);
+    m_checkProc = new QProcess(this);
+    connect(m_checkProc, &QProcess::finished, this,
+            [this](int exitCode, QProcess::ExitStatus exitStatus) {
+                const QByteArray rawOut = m_checkProc ? m_checkProc->readAllStandardOutput() : QByteArray();
+                const QByteArray rawErr = m_checkProc ? m_checkProc->readAllStandardError() : QByteArray();
+                if (m_checkProc) {
+                    m_checkProc->deleteLater();
+                    m_checkProc = nullptr;
+                }
+                m_guiCheckingUpdates = false;
 
-    QNetworkReply* reply = m_nam->get(req);
-    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
-        reply->deleteLater();
-        m_guiCheckingUpdates = false;
-        const quint64 now = static_cast<quint64>(QDateTime::currentSecsSinceEpoch());
-        m_config.last_check_timestamp = now;
-        m_status.last_update_check_unix = now;
+                const QJsonDocument doc = QJsonDocument::fromJson(rawOut);
+                const QJsonObject obj = doc.object();
+                if (exitStatus == QProcess::NormalExit && exitCode == 0 && obj.contains("result")) {
+                    const QJsonObject res = obj.value("result").toObject();
+                    const quint64 ts = static_cast<quint64>(obj.value("checked_at_unix").toInteger(
+                        QDateTime::currentSecsSinceEpoch()));
+                    const QString latest = res.value("latest_version").toString();
+                    const bool avail = res.value("update_available").toBool(false);
+                    const bool skipped = res.value("skipped").toBool(false);
 
-        if (reply->error() != QNetworkReply::NoError) {
-            m_status.update_check_status = QStringLiteral("error");
-            m_status.update_check_error = reply->errorString();
-            ConfigManager::save(m_config);
-            updateUpdatesTabUi();
-            return;
-        }
+                    m_config.last_check_timestamp = ts;
+                    m_status.last_update_check_unix = ts;
+                    m_status.update_available = avail;
+                    m_status.update_skipped = skipped;
+                    m_status.latest_version = latest;
+                    m_status.update_release_url = res.value("release_url").toString();
+                    m_status.update_check_error.clear();
+                    m_status.update_check_status = avail
+                        ? (skipped ? QStringLiteral("skipped") : QStringLiteral("update_available"))
+                        : QStringLiteral("up_to_date");
+                    if (!latest.isEmpty()) {
+                        m_config.last_known_version = latest;
+                    }
+                    ConfigManager::save(m_config);
+                    updateUpdatesTabUi();
 
-        const QJsonDocument doc = QJsonDocument::fromJson(reply->readAll());
-        QJsonArray arr;
-        if (doc.isArray()) {
-            arr = doc.array();
-        } else if (doc.isObject()) {
-            arr.append(doc.object());
-        }
+                    // Also sync daemon tray/state from the newly updated cache if daemon is running.
+                    if (m_status.running) {
+                        m_dbus->checkUpdates();
+                    }
+                } else {
+                    const QString errText = !obj.value("error").toString().isEmpty()
+                        ? obj.value("error").toString()
+                        : QString::fromUtf8(rawErr).trimmed();
+                    m_status.update_check_status = QStringLiteral("error");
+                    m_status.update_check_error = errText.isEmpty()
+                        ? QString("Update check failed (%1)").arg(exitCode)
+                        : errText;
+                    updateUpdatesTabUi();
+                }
+            });
 
-        const QVersionNumber currentVer =
-            QVersionNumber::fromString(normalizeSemverCore(QCoreApplication::applicationVersion()));
-        QVersionNumber bestVer;
-        QString bestTag;
-        QString bestUrl;
-        bool foundAny = false;
-
-        for (const QJsonValue& val : arr) {
-            const QJsonObject rel = val.toObject();
-            if (rel.value("draft").toBool() || rel.value("prerelease").toBool()) continue;
-            bool pre = false;
-            const QString tag = rel.value("tag_name").toString();
-            const QString core = normalizeSemverCore(tag, &pre);
-            if (pre || core.isEmpty()) continue;
-            const QVersionNumber v = QVersionNumber::fromString(core);
-            if (v.isNull()) continue;
-            if (!foundAny || v > bestVer) {
-                foundAny = true;
-                bestVer = v;
-                bestTag = core;
-                bestUrl = sanitizeReleaseUrl(rel.value("html_url").toString());
-            }
-        }
-
-        if (!foundAny) {
-            m_status.update_available = false;
-            m_status.update_skipped = false;
-            m_status.update_check_status = QStringLiteral("up_to_date");
-            m_status.update_check_error.clear();
-        } else {
-            const bool avail = bestVer > currentVer;
-            const QVersionNumber skipVer =
-                QVersionNumber::fromString(normalizeSemverCore(m_config.skipped_version));
-            const bool skipped = avail && !skipVer.isNull() && skipVer == bestVer;
-
-            m_status.update_available = avail;
-            m_status.update_skipped = skipped;
-            m_status.latest_version = bestTag;
-            m_status.update_release_url = bestUrl;
-            m_status.update_check_error.clear();
-            m_status.update_check_status = avail
-                ? (skipped ? QStringLiteral("skipped") : QStringLiteral("update_available"))
-                : QStringLiteral("up_to_date");
-            m_config.last_known_version = bestTag;
-        }
-        ConfigManager::save(m_config);
-        updateUpdatesTabUi();
-    });
+    QStringList args{"update", "--check", "--json"};
+    if (force) {
+        args << "--force";
+    }
+    m_checkProc->start(cliBin, args);
 }
 
 }  // namespace autocaps

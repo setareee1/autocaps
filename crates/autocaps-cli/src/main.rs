@@ -1,6 +1,4 @@
-use autocaps_core::update::{
-    evaluate_releases_json, GITHUB_RELEASES_LATEST_API, OFFICIAL_RELEASES_PAGE,
-};
+use autocaps_core::update::{check_updates_unified, OFFICIAL_RELEASES_PAGE};
 use autocaps_core::{Config, DaemonStatus, Language};
 use clap::{Parser, Subcommand};
 
@@ -38,9 +36,21 @@ enum Commands {
         /// Check for available updates without installing
         #[arg(long)]
         check: bool,
-        /// Reinstall the latest stable release even if already up to date
+        /// Output update check result as JSON (with --check)
+        #[arg(long)]
+        json: bool,
+        /// Bypass check cooldown and reinstall even if already up to date
         #[arg(long)]
         force: bool,
+        /// Skip interactive confirmation prompts
+        #[arg(long, short = 'y')]
+        yes: bool,
+        /// GUI integration mode (graphical auth on Linux, structured progress lines)
+        #[arg(long)]
+        gui: bool,
+        /// Override output language (ru or en)
+        #[arg(long)]
+        lang: Option<String>,
     },
     /// Emergency release keyboard grab / hook immediately
     Panic,
@@ -184,15 +194,51 @@ mod platform {
         call_daemon(&conn, "ToggleCurrentAppExclusion")
     }
 
-    pub fn run_update(check: bool, force: bool, ru: bool) -> anyhow::Result<()> {
+    pub fn run_update(
+        check: bool,
+        json: bool,
+        force: bool,
+        yes: bool,
+        gui: bool,
+        cfg: &mut Config,
+        ru: bool,
+    ) -> anyhow::Result<()> {
         if check {
-            return check_update_via_curl(ru);
+            return check_update_unified_cli(json, force, cfg, ru);
         }
 
         const RAW_INSTALL_SH_URL: &str =
             "https://raw.githubusercontent.com/setareee1/autocaps/main/install.sh";
 
+        use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
+
+        if !yes && !gui {
+            let prompt = if ru {
+                "Загрузить и запустить установщик обновления AutoCaps? [Y/n]: "
+            } else {
+                "Download and run the AutoCaps updater? [Y/n]: "
+            };
+            print!("{prompt}");
+            std::io::stdout().flush()?;
+            let mut reply = String::new();
+            std::io::stdin().read_line(&mut reply)?;
+            let trimmed = reply.trim().to_ascii_lowercase();
+            if !trimmed.is_empty()
+                && trimmed != "y"
+                && trimmed != "yes"
+                && trimmed != "д"
+                && trimmed != "да"
+            {
+                println!("{}", if ru { "Отменено." } else { "Cancelled." });
+                return Ok(());
+            }
+        }
+
+        if gui {
+            println!("PROGRESS:5:preparing");
+            let _ = std::io::stdout().flush();
+        }
 
         let script_path = std::env::temp_dir().join(format!(
             "autocaps-install-{}-{}.sh",
@@ -252,6 +298,9 @@ mod platform {
         cmd.arg("--update");
         cmd.arg("--yes");
         cmd.arg(if ru { "--lang=ru" } else { "--lang=en" });
+        if gui {
+            cmd.arg("--gui");
+        }
         if force {
             cmd.arg("--force");
         }
@@ -259,39 +308,6 @@ mod platform {
         if !status.success() {
             std::process::exit(status.code().unwrap_or(1));
         }
-        Ok(())
-    }
-
-    fn check_update_via_curl(ru: bool) -> anyhow::Result<()> {
-        let out = Command::new("curl")
-            .args([
-                "-fsSL",
-                "--proto",
-                "=https",
-                "--tlsv1.2",
-                "--connect-timeout",
-                "15",
-                "--max-time",
-                "30",
-                "-H",
-                "Accept: application/vnd.github+json",
-                "-H",
-                "User-Agent: autocaps-cli",
-                GITHUB_RELEASES_LATEST_API,
-            ])
-            .output()
-            .map_err(|e| anyhow::anyhow!("failed to run curl: {e}"))?;
-
-        if !out.status.success() {
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            anyhow::bail!("GitHub Releases check failed: {}", stderr.trim());
-        }
-
-        let json_body = String::from_utf8_lossy(&out.stdout);
-        let res = evaluate_releases_json(env!("CARGO_PKG_VERSION"), "", &json_body)
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
-
-        print_update_check_result(&res, ru);
         Ok(())
     }
 }
@@ -437,31 +453,106 @@ mod platform {
         ))
     }
 
-    pub fn run_update(_check: bool, _force: bool, ru: bool) -> anyhow::Result<()> {
-        if let Ok(out) = Command::new("curl.exe")
-            .args([
-                "-fsSL",
-                "-H",
-                "Accept: application/vnd.github+json",
-                "-H",
-                "User-Agent: autocaps-cli",
-                GITHUB_RELEASES_LATEST_API,
-            ])
-            .output()
-        {
-            if out.status.success() {
-                let json_body = String::from_utf8_lossy(&out.stdout);
-                if let Ok(res) = evaluate_releases_json(env!("CARGO_PKG_VERSION"), "", &json_body) {
-                    print_update_check_result(&res, ru);
-                    return Ok(());
-                }
+    pub fn run_update(
+        check: bool,
+        json: bool,
+        force: bool,
+        yes: bool,
+        gui: bool,
+        cfg: &mut Config,
+        ru: bool,
+    ) -> anyhow::Result<()> {
+        if check {
+            return check_update_unified_cli(json, force, cfg, ru);
+        }
+
+        if gui {
+            println!("PROGRESS:5:checking");
+        }
+
+        let outcome = check_updates_unified(
+            env!("CARGO_PKG_VERSION"),
+            &cfg.updates.skipped_version,
+            true,
+            force,
+        )
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+
+        cfg.updates.last_check_timestamp = outcome.checked_at_unix;
+        cfg.updates.last_known_version = outcome.result.latest_version.clone();
+        let _ = cfg.save();
+
+        if !outcome.result.update_available && !force {
+            if gui {
+                println!("PROGRESS:100:up_to_date");
+            }
+            print_update_check_result(&outcome.result, ru);
+            return Ok(());
+        }
+
+        let target_ver = &outcome.result.latest_version;
+        if !yes {
+            let prompt = if ru {
+                format!("Скачать AutoCaps v{target_ver} Setup, проверить SHA-256 и запустить установщик? [Y/n]: ")
+            } else {
+                format!("Download AutoCaps v{target_ver} Setup, verify SHA-256, and launch installer? [Y/n]: ")
+            };
+            print!("{prompt}");
+            std::io::stdout().flush()?;
+            let mut reply = String::new();
+            std::io::stdin().read_line(&mut reply)?;
+            let trimmed = reply.trim().to_ascii_lowercase();
+            if !trimmed.is_empty() && trimmed != "y" && trimmed != "yes" && trimmed != "д" && trimmed != "да" {
+                println!("{}", if ru { "Отменено." } else { "Cancelled." });
+                return Ok(());
             }
         }
-        let _ = send_pipe(&PipeRequest::CheckUpdates);
-        if ru {
-            println!("Скачайте установщик новой версии со страницы: {OFFICIAL_RELEASES_PAGE}/latest");
+
+        let dest_dir = std::env::temp_dir().join(format!("autocaps-update-v{target_ver}"));
+        let mut last_pct: i32 = -1;
+        let setup_path = autocaps_core::download_verified_windows_setup(
+            target_ver,
+            &dest_dir,
+            |downloaded, total| {
+                let pct = if total > 0 {
+                    10 + ((downloaded.saturating_mul(70)) / total).min(70) as i32
+                } else {
+                    40
+                };
+                if gui && pct != last_pct && (pct == 10 || pct - last_pct >= 3 || pct >= 80) {
+                    last_pct = pct;
+                    println!("PROGRESS:{pct}:downloading");
+                    let _ = std::io::stdout().flush();
+                }
+            },
+        )
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+
+        if gui {
+            println!("PROGRESS:88:verified");
+            let _ = std::io::stdout().flush();
+        } else if ru {
+            println!("Контрольная сумма SHA-256 подтверждена: {}", setup_path.display());
         } else {
-            println!("Download the latest installer from: {OFFICIAL_RELEASES_PAGE}/latest");
+            println!("SHA-256 verified: {}", setup_path.display());
+        }
+
+        if gui {
+            println!("PROGRESS:95:launching_setup");
+            let _ = std::io::stdout().flush();
+        }
+
+        Command::new(&setup_path)
+            .spawn()
+            .map_err(|e| anyhow::anyhow!("failed to launch {}: {e}", setup_path.display()))?;
+
+        if gui {
+            println!("SETUP_READY:{}", setup_path.display());
+            println!("PROGRESS:100:done");
+        } else if ru {
+            println!("Запущен установщик AutoCaps Setup v{target_ver}.");
+        } else {
+            println!("Launched AutoCaps Setup v{target_ver}.");
         }
         Ok(())
     }
@@ -522,8 +613,20 @@ fn main() -> anyhow::Result<()> {
                 }
             );
         }
-        Commands::Update { check, force } => {
-            platform::run_update(check, force, ru)?;
+        Commands::Update {
+            check,
+            json,
+            force,
+            yes,
+            gui,
+            lang,
+        } => {
+            let effective_ru = match lang.as_deref() {
+                Some("ru") => true,
+                Some("en") => false,
+                _ => ru,
+            };
+            platform::run_update(check, json, force, yes, gui, &mut cfg, effective_ru)?;
         }
         Commands::Panic => {
             platform::panic()?;
@@ -730,6 +833,40 @@ fn print_human_status(s: &DaemonStatus, ru: bool) {
     }
 }
 
+fn check_update_unified_cli(
+    json: bool,
+    force: bool,
+    cfg: &mut Config,
+    ru: bool,
+) -> anyhow::Result<()> {
+    match check_updates_unified(
+        env!("CARGO_PKG_VERSION"),
+        &cfg.updates.skipped_version,
+        true,
+        force,
+    ) {
+        Ok(outcome) => {
+            cfg.updates.last_check_timestamp = outcome.checked_at_unix;
+            cfg.updates.last_known_version = outcome.result.latest_version.clone();
+            let _ = cfg.save();
+
+            if json {
+                println!("{}", serde_json::to_string(&outcome)?);
+            } else {
+                print_update_check_result(&outcome.result, ru);
+            }
+            Ok(())
+        }
+        Err(e) => {
+            if json {
+                println!("{}", serde_json::json!({ "error": e }));
+                std::process::exit(1);
+            }
+            anyhow::bail!("{e}");
+        }
+    }
+}
+
 fn print_update_check_result(res: &autocaps_core::update::UpdateCheckResult, ru: bool) {
     if res.update_available {
         if ru {
@@ -775,27 +912,42 @@ mod tests {
             cli.command,
             Commands::Update {
                 check: false,
-                force: false
+                json: false,
+                force: false,
+                yes: false,
+                gui: false,
+                lang: None,
             }
         ));
 
-        let cli_check =
-            Cli::try_parse_from(["autocaps", "update", "--check"]).expect("parse update --check");
+        let cli_check = Cli::try_parse_from(["autocaps", "update", "--check", "--json", "--force"])
+            .expect("parse update --check --json --force");
         assert!(matches!(
             cli_check.command,
             Commands::Update {
                 check: true,
-                force: false
+                json: true,
+                force: true,
+                ..
             }
         ));
 
-        let cli_force =
-            Cli::try_parse_from(["autocaps", "update", "--force"]).expect("parse update --force");
+        let cli_gui = Cli::try_parse_from([
+            "autocaps",
+            "update",
+            "--gui",
+            "--yes",
+            "--lang",
+            "ru",
+        ])
+        .expect("parse update --gui --yes --lang ru");
         assert!(matches!(
-            cli_force.command,
+            cli_gui.command,
             Commands::Update {
                 check: false,
-                force: true
+                yes: true,
+                gui: true,
+                ..
             }
         ));
     }
