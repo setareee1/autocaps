@@ -62,7 +62,7 @@ Ready-to-use binaries from the [latest GitHub Release](https://github.com/setare
 - **Zero-polling IPC, CLI & Sleep/Resume**:
   - **Linux**: Hyprland `.socket2.sock` / `.socket.sock`, `udev` keyboard hotplug, D-Bus `org.autocaps.Daemon`, `systemd-logind` `PrepareForSleep`.
   - **Windows**: `WH_KEYBOARD_LL` + `SendInput` (`dwExtraInfo` loop guard), `SetWinEventHook`, Named Pipe `\\.\pipe\autocaps-daemon`, `WM_POWERBROADCAST`.
-  - CLI (`autocaps`): `toggle`, `enable`, `disable`, `status` (`--json`), `exclude-current`, `settings`, `restart`, `panic`.
+  - CLI (`autocaps`): `toggle`, `enable`, `disable`, `status` (`--json`), `update` (`--check`), `exclude-current`, `settings`, `restart`, `panic`.
 
 ### Installation
 
@@ -73,13 +73,20 @@ Ready-to-use binaries from the [latest GitHub Release](https://github.com/setare
 
 #### Arch Linux (Wayland / Hyprland)
 
-**Option A — Prebuilt Arch package**:
+**Option A — One-line install & update (recommended, no compilation)**:
+```bash
+curl -fsSL https://raw.githubusercontent.com/setareee1/autocaps/main/install.sh | bash
+```
+- Downloads the latest stable Arch Linux package from GitHub Releases, verifies its `SHA-256` checksum, and installs it via `pacman` without compiling from source.
+- Safe to re-run at any time to update (or run `autocaps update` once installed via CLI): preserves `~/.config/autocaps/config.toml` and exclusions, migrates cleanly from older `scripts/install.sh` (`/usr/local`) installs without conflicting binaries, and restarts `autocaps.service`.
+
+**Option B — Manual Arch package installation**:
 ```bash
 sudo pacman -U autocaps-0.2.1-1-x86_64.pkg.tar.zst
 systemctl --user enable --now autocaps.service
 ```
 
-**Option B — Build & install from source**:
+**Option C — Build & install from source**:
 ```bash
 git clone https://github.com/setareee1/autocaps.git
 cd autocaps
@@ -176,7 +183,7 @@ hello world. how are you? ok!   →   Hello world. How are you? Ok!
 - **Событийная архитектура, CLI и сон/пробуждение**:
   - **Linux**: Hyprland `.socket2.sock` / `.socket.sock`, `udev` hotplug, D-Bus `org.autocaps.Daemon`, `systemd-logind` `PrepareForSleep`.
   - **Windows**: `WH_KEYBOARD_LL` + `SendInput` (с меткой `dwExtraInfo`), `SetWinEventHook`, Named Pipe `\\.\pipe\autocaps-daemon`, `WM_POWERBROADCAST`.
-  - CLI (`autocaps`): `toggle`, `enable`, `disable`, `status` (`--json`), `exclude-current`, `settings`, `restart`, `panic`.
+  - CLI (`autocaps`): `toggle`, `enable`, `disable`, `status` (`--json`), `update` (`--check`), `exclude-current`, `settings`, `restart`, `panic`.
 
 ### Установка
 
@@ -187,13 +194,20 @@ hello world. how are you? ok!   →   Hello world. How are you? Ok!
 
 #### Arch Linux (Wayland / Hyprland)
 
-**Вариант А — готовый пакет Arch Linux**:
+**Вариант А — установка и обновление одной командой (рекомендуется, без компиляции)**:
+```bash
+curl -fsSL https://raw.githubusercontent.com/setareee1/autocaps/main/install.sh | bash
+```
+- Скачивает последний стабильный пакет Arch Linux из GitHub Releases, проверяет контрольную сумму `SHA-256` и устанавливает его через `pacman` без сборки из исходников.
+- Повторный запуск обновляет AutoCaps до актуальной версии (также доступна команда `autocaps update`): сохраняет `~/.config/autocaps/config.toml` и исключения, корректно мигрирует со старой установки через `scripts/install.sh` (`/usr/local`) без конфликтующих бинарников и перезапускает `autocaps.service`.
+
+**Вариант Б — ручная установка пакета Arch Linux**:
 ```bash
 sudo pacman -U autocaps-0.2.1-1-x86_64.pkg.tar.zst
 systemctl --user enable --now autocaps.service
 ```
 
-**Вариант Б — сборка и установка из исходников**:
+**Вариант В — сборка и установка из исходников**:
 ```bash
 git clone https://github.com/setareee1/autocaps.git
 cd autocaps

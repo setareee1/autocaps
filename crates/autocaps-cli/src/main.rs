@@ -1,3 +1,6 @@
+use autocaps_core::update::{
+    evaluate_releases_json, GITHUB_RELEASES_LATEST_API, OFFICIAL_RELEASES_PAGE,
+};
 use autocaps_core::{Config, DaemonStatus, Language};
 use clap::{Parser, Subcommand};
 
@@ -30,6 +33,15 @@ enum Commands {
     Settings,
     /// Restart the background daemon
     Restart,
+    /// Check for updates and install the latest stable release
+    Update {
+        /// Check for available updates without installing
+        #[arg(long)]
+        check: bool,
+        /// Reinstall the latest stable release even if already up to date
+        #[arg(long)]
+        force: bool,
+    },
     /// Emergency release keyboard grab / hook immediately
     Panic,
     /// Toggle exclusion for the currently focused application
@@ -170,6 +182,114 @@ mod platform {
     pub fn exclude_current() -> anyhow::Result<(bool, String)> {
         let conn = Connection::session()?;
         call_daemon(&conn, "ToggleCurrentAppExclusion")
+    }
+
+    pub fn run_update(check: bool, force: bool, ru: bool) -> anyhow::Result<()> {
+        if check {
+            return check_update_via_curl(ru);
+        }
+
+        const RAW_INSTALL_SH_URL: &str =
+            "https://raw.githubusercontent.com/setareee1/autocaps/main/install.sh";
+
+        use std::os::unix::fs::OpenOptionsExt;
+
+        let script_path = std::env::temp_dir().join(format!(
+            "autocaps-install-{}-{}.sh",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+
+        struct TempFileGuard(std::path::PathBuf);
+        impl Drop for TempFileGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let _guard = TempFileGuard(script_path.clone());
+
+        let script_bytes = Command::new("curl")
+            .args([
+                "-fsSL",
+                "--proto",
+                "=https",
+                "--tlsv1.2",
+                "--connect-timeout",
+                "15",
+                "--max-time",
+                "60",
+                "-A",
+                "autocaps-cli",
+                RAW_INSTALL_SH_URL,
+            ])
+            .output()
+            .map_err(|e| anyhow::anyhow!("failed to run curl: {e}"))?;
+
+        if !script_bytes.status.success() {
+            let stderr = String::from_utf8_lossy(&script_bytes.stderr);
+            anyhow::bail!(
+                "failed to download installer from {RAW_INSTALL_SH_URL}: {}",
+                stderr.trim()
+            );
+        }
+
+        {
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o700)
+                .open(&script_path)?;
+            f.write_all(&script_bytes.stdout)?;
+            f.flush()?;
+        }
+
+        let mut cmd = Command::new("bash");
+        cmd.arg(&script_path);
+        if force {
+            cmd.arg("--force");
+        }
+        let status = cmd.status()?;
+        if !status.success() {
+            std::process::exit(status.code().unwrap_or(1));
+        }
+        Ok(())
+    }
+
+    fn check_update_via_curl(ru: bool) -> anyhow::Result<()> {
+        let out = Command::new("curl")
+            .args([
+                "-fsSL",
+                "--proto",
+                "=https",
+                "--tlsv1.2",
+                "--connect-timeout",
+                "15",
+                "--max-time",
+                "30",
+                "-H",
+                "Accept: application/vnd.github+json",
+                "-H",
+                "User-Agent: autocaps-cli",
+                GITHUB_RELEASES_LATEST_API,
+            ])
+            .output()
+            .map_err(|e| anyhow::anyhow!("failed to run curl: {e}"))?;
+
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            anyhow::bail!("GitHub Releases check failed: {}", stderr.trim());
+        }
+
+        let json_body = String::from_utf8_lossy(&out.stdout);
+        let res = evaluate_releases_json(env!("CARGO_PKG_VERSION"), "", &json_body)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+
+        print_update_check_result(&res, ru);
+        Ok(())
     }
 }
 
@@ -313,6 +433,35 @@ mod platform {
             resp.window_class.unwrap_or_default(),
         ))
     }
+
+    pub fn run_update(_check: bool, _force: bool, ru: bool) -> anyhow::Result<()> {
+        if let Ok(out) = Command::new("curl.exe")
+            .args([
+                "-fsSL",
+                "-H",
+                "Accept: application/vnd.github+json",
+                "-H",
+                "User-Agent: autocaps-cli",
+                GITHUB_RELEASES_LATEST_API,
+            ])
+            .output()
+        {
+            if out.status.success() {
+                let json_body = String::from_utf8_lossy(&out.stdout);
+                if let Ok(res) = evaluate_releases_json(env!("CARGO_PKG_VERSION"), "", &json_body) {
+                    print_update_check_result(&res, ru);
+                    return Ok(());
+                }
+            }
+        }
+        let _ = send_pipe(&PipeRequest::CheckUpdates);
+        if ru {
+            println!("Скачайте установщик новой версии со страницы: {OFFICIAL_RELEASES_PAGE}/latest");
+        } else {
+            println!("Download the latest installer from: {OFFICIAL_RELEASES_PAGE}/latest");
+        }
+        Ok(())
+    }
 }
 
 fn main() -> anyhow::Result<()> {
@@ -369,6 +518,9 @@ fn main() -> anyhow::Result<()> {
                     "AutoCaps daemon restarted"
                 }
             );
+        }
+        Commands::Update { check, force } => {
+            platform::run_update(check, force, ru)?;
         }
         Commands::Panic => {
             platform::panic()?;
@@ -572,5 +724,76 @@ fn print_human_status(s: &DaemonStatus, ru: bool) {
                 println!("Warning: {}", s.last_error);
             }
         }
+    }
+}
+
+fn print_update_check_result(res: &autocaps_core::update::UpdateCheckResult, ru: bool) {
+    if res.update_available {
+        if ru {
+            println!(
+                "Доступно обновление AutoCaps: v{} -> v{}",
+                res.current_version, res.latest_version
+            );
+            #[cfg(unix)]
+            println!("Для установки выполните: autocaps update ({OFFICIAL_RELEASES_PAGE}/latest)");
+            #[cfg(windows)]
+            println!("Скачать установщик: {OFFICIAL_RELEASES_PAGE}/latest");
+        } else {
+            println!(
+                "AutoCaps update available: v{} -> v{}",
+                res.current_version, res.latest_version
+            );
+            #[cfg(unix)]
+            println!("Run `autocaps update` to install ({OFFICIAL_RELEASES_PAGE}/latest).");
+            #[cfg(windows)]
+            println!("Download installer: {OFFICIAL_RELEASES_PAGE}/latest");
+        }
+    } else if ru {
+        println!(
+            "Установлена актуальная версия AutoCaps v{} ({OFFICIAL_RELEASES_PAGE}/latest)",
+            res.current_version
+        );
+    } else {
+        println!(
+            "AutoCaps v{} is already up to date ({OFFICIAL_RELEASES_PAGE}/latest)",
+            res.current_version
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_parses_update_subcommands() {
+        let cli = Cli::try_parse_from(["autocaps", "update"]).expect("parse update");
+        assert!(matches!(
+            cli.command,
+            Commands::Update {
+                check: false,
+                force: false
+            }
+        ));
+
+        let cli_check =
+            Cli::try_parse_from(["autocaps", "update", "--check"]).expect("parse update --check");
+        assert!(matches!(
+            cli_check.command,
+            Commands::Update {
+                check: true,
+                force: false
+            }
+        ));
+
+        let cli_force =
+            Cli::try_parse_from(["autocaps", "update", "--force"]).expect("parse update --force");
+        assert!(matches!(
+            cli_force.command,
+            Commands::Update {
+                check: false,
+                force: true
+            }
+        ));
     }
 }
